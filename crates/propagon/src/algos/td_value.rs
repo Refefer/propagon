@@ -80,6 +80,12 @@ pub struct TdValueModel {
 }
 
 impl TdValueModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &TdValue {
+        &self.params
+    }
+
     /// Index for `name`, interning unseen states at `initial_value` (the
     /// Elo idx pattern).
     fn idx(&mut self, name: &str) -> usize {

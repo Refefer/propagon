@@ -101,6 +101,12 @@ pub struct MEloModel {
 }
 
 impl MEloModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &MElo {
+        &self.params
+    }
+
     /// Full matchup probability `P(a ≻ b) = σ(r_a − r_b + c_aᵀ Ω c_b)`,
     /// cyclic term included. `None` when either entity is unseen.
     pub fn predict(&self, a: &str, b: &str) -> Option<f64> {
@@ -243,7 +249,7 @@ impl OnlineRanker for MElo {
     /// ```text
     /// p̂  = σ(r_a − r_b + c_aᵀ Ω c_b)        δ = weight · (s₁ − p̂)
     /// r_a += lr_rating · δ                   r_b −= lr_rating · δ
-    /// c_a += lr_vector · δ · (Ω c_b)         c_b −= lr_vector · δ · (Ωᵀ c_a)
+    /// c_a += lr_vector · δ · (Ω c_b)         c_b += lr_vector · δ · (Ωᵀ c_a)
     /// ```
     ///
     /// where per 2-block `Ω(x, y) = (y, −x)` and `Ωᵀ(x, y) = (−y, x)`.
@@ -253,6 +259,15 @@ impl OnlineRanker for MElo {
         data: &GamesDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        // Every stored vector has the model's width; a different `k` here
+        // would index past (or short of) them.
+        if model.params.k != self.k {
+            return Err(Error::ParamMismatch(format!(
+                "model was built with k = {}, updater has k = {}",
+                model.params.k, self.k
+            )));
+        }
+
         let init = Normal::new(0.0, self.init_scale).map_err(|e| {
             Error::InvalidInput(format!(
                 "init_scale {} is not a valid normal std-dev: {e}",
@@ -296,8 +311,8 @@ impl OnlineRanker for MElo {
                 let (xb, yb) = (cb[2 * j], cb[2 * j + 1]);
                 model.c[ai * k2 + 2 * j] += self.lr_vector * delta * yb;
                 model.c[ai * k2 + 2 * j + 1] += self.lr_vector * delta * (-xb);
-                model.c[bi * k2 + 2 * j] -= self.lr_vector * delta * (-ya);
-                model.c[bi * k2 + 2 * j + 1] -= self.lr_vector * delta * xa;
+                model.c[bi * k2 + 2 * j] += self.lr_vector * delta * (-ya);
+                model.c[bi * k2 + 2 * j + 1] += self.lr_vector * delta * xa;
             }
         }
         Ok(())
@@ -490,6 +505,58 @@ mod tests {
         assert!(matches!(
             algo.update(&mut m, &d),
             Err(Error::InvalidInput(_))
+        ));
+    }
+
+    /// A win must raise the winner's predicted win probability through the
+    /// vectors alone — and through *each* side's vector, so a wrong sign on
+    /// either update shows up. Ratings are frozen to isolate the cyclic part.
+    #[test]
+    fn each_side_vector_update_ascends_the_likelihood() {
+        let algo = MElo {
+            k: 2,
+            lr_rating: 0.0,
+            lr_vector: 0.01,
+            initial_rating: 0.0,
+            init_scale: 0.5,
+            seed: 2018,
+        };
+        let mut seed_games = GamesDataset::new();
+        seed_games.push_pair("a", "b", 1.0).unwrap();
+        // Zero-learning-rate pass: interns both players at their random init.
+        let frozen = MElo {
+            lr_vector: 0.0,
+            ..algo
+        };
+        let mut before = frozen.init();
+        frozen.update(&mut before, &seed_games).unwrap();
+
+        let mut after = before.clone();
+        algo.update(&mut after, &seed_games).unwrap();
+
+        let base = omega_form(before.cvec(0), before.cvec(1));
+        let a_only = omega_form(after.cvec(0), before.cvec(1));
+        let b_only = omega_form(before.cvec(0), after.cvec(1));
+        assert!(a_only > base, "winner's step: {base} -> {a_only}");
+        assert!(b_only > base, "loser's step: {base} -> {b_only}");
+    }
+
+    #[test]
+    fn k_mismatch_is_a_typed_error() {
+        let mut d = GamesDataset::new();
+        d.push_pair("a", "b", 1.0).unwrap();
+
+        let built = MElo {
+            k: 1,
+            ..MElo::default()
+        };
+        let mut m = built.init();
+        built.update(&mut m, &d).unwrap();
+
+        let other = MElo { k: 2, ..built };
+        assert!(matches!(
+            other.update(&mut m, &d),
+            Err(Error::ParamMismatch(_))
         ));
     }
 }

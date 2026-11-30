@@ -74,13 +74,13 @@ impl Kemeny {
 
     /// v1 `insertion_kem`: repeated best-position insertion passes.
     fn insertion(&self, graph: &PrefGraph, progress: &dyn crate::Progress) -> Vec<usize> {
-        let lookup: Vec<HashMap<usize, (usize, usize)>> = graph
+        let lookup: Vec<HashMap<usize, (f64, f64)>> = graph
             .iter()
             .map(|comps| comps.iter().map(|&(o, wn)| (o, wn)).collect())
             .collect();
 
         // Concordant pairs contributed by placing `idx` relative to `other`.
-        let score = |idx: usize, other: usize, other_to_left: bool| -> usize {
+        let score = |idx: usize, other: usize, other_to_left: bool| -> f64 {
             match lookup[idx].get(&other) {
                 Some((wins, n)) => {
                     if other_to_left {
@@ -89,7 +89,7 @@ impl Kemeny {
                         n - wins
                     }
                 }
-                None => 0,
+                None => 0.0,
             }
         };
 
@@ -100,7 +100,7 @@ impl Kemeny {
                 .iter()
                 .enumerate()
                 .map(|(idx, comps)| {
-                    let majorities = comps.iter().filter(|(_, (w, n))| *w * 2 > *n).count();
+                    let majorities = comps.iter().filter(|(_, (w, n))| *w * 2.0 > *n).count();
                     (idx, majorities)
                 })
                 .collect();
@@ -111,13 +111,13 @@ impl Kemeny {
         let passes = self.effective_passes();
         progress.start("insertion passes", Some(passes as u64));
         let mut policy: Vec<usize> = Vec::with_capacity(graph.len());
-        let mut last_score = 0;
+        let mut last_score = 0.0;
         for pass in 0..passes {
             policy.clear();
-            let mut cur_score = 0;
+            let mut cur_score = 0.0;
             for idx in old_policy.iter().copied() {
                 // Score of appending at the far left, then slide right.
-                let mut total: usize = policy.iter().map(|&o| score(idx, o, false)).sum();
+                let mut total: f64 = policy.iter().map(|&o| score(idx, o, false)).sum();
                 let mut best_pos = 0;
                 let mut best_score = total;
                 for pos in 1..=policy.len() {
@@ -182,6 +182,14 @@ impl Ranker for Kemeny {
     type Model = KemenyModel;
 
     fn fit_opts(&self, data: &PairwiseDataset, opts: &FitOptions<'_>) -> Result<KemenyModel> {
+        // A zero budget runs no search: insertion would return its seed
+        // order reversed, which reads as a result but is not one.
+        if self.passes == KemenyPasses::Fixed(0) {
+            return Err(Error::InvalidInput(
+                "kemeny passes must be at least 1".into(),
+            ));
+        }
+
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
@@ -196,7 +204,9 @@ impl Ranker for Kemeny {
         // min_obs filter (v1: total games per entity).
         let order: Vec<u32> = order_idx
             .into_iter()
-            .filter(|&idx| graph[idx].iter().map(|(_, (_, n))| n).sum::<usize>() >= self.min_obs)
+            .filter(|&idx| {
+                graph[idx].iter().map(|(_, (_, n))| n).sum::<f64>() >= self.min_obs as f64
+            })
             .map(|idx| idx as u32)
             .collect();
 
@@ -229,14 +239,14 @@ impl Fitness for KemenyFit<'_> {
                             0.0
                         } else if w_score > l_score {
                             wins as f32
-                                - if wins * 2 < n {
+                                - if wins * 2.0 < n {
                                     (w_score - l_score).abs()
                                 } else {
                                     0.0
                                 }
                         } else {
                             (n - wins) as f32
-                                - if wins * 2 > n {
+                                - if wins * 2.0 > n {
                                     (w_score - l_score).abs()
                                 } else {
                                     0.0
@@ -249,20 +259,26 @@ impl Fitness for KemenyFit<'_> {
     }
 }
 
-/// `graph[i][j] = (wins of i over j, total games between i and j)`.
-type PrefGraph = Vec<Vec<(usize, (usize, usize))>>;
+/// `graph[i][j] = (wins of i over j, total games between i and j)`, as
+/// summed row weights. Kept fractional: a half-win tie is a weight of 0.5,
+/// which an integer count would truncate to nothing.
+type PrefGraph = Vec<Vec<(usize, (f64, f64))>>;
 
+/// Aggregates rows into per-entity opponent lists, sorted by opponent id so
+/// iteration order (and therefore the search) is deterministic.
 fn build_graph(data: &PairwiseDataset) -> PrefGraph {
     let n = data.n_entities();
-    let mut maps: Vec<HashMap<usize, (usize, usize)>> = vec![HashMap::new(); n];
+    let mut maps: Vec<HashMap<usize, (f64, f64)>> = vec![HashMap::new(); n];
+
     for (w, l, x) in data.rows() {
-        let margin = x as usize;
-        let e = maps[w as usize].entry(l as usize).or_insert((0, 0));
+        let margin = f64::from(x);
+        let e = maps[w as usize].entry(l as usize).or_insert((0.0, 0.0));
         e.0 += margin;
         e.1 += margin;
-        let e = maps[l as usize].entry(w as usize).or_insert((0, 0));
+        let e = maps[l as usize].entry(w as usize).or_insert((0.0, 0.0));
         e.1 += margin;
     }
+
     maps.into_iter()
         .map(|m| {
             let mut v: Vec<_> = m.into_iter().collect();
@@ -409,5 +425,40 @@ mod tests {
         let mut buf2 = Vec::new();
         m2.save_jsonl(&mut buf2).unwrap();
         assert_eq!(buf, buf2);
+    }
+
+    /// Fractional weights (half-win ties, down-weighted rows) must count:
+    /// truncating them to integers left an empty graph and an empty order.
+    #[test]
+    fn fractional_weights_are_not_truncated() {
+        for algo in [KemenyAlgo::Insertion, KemenyAlgo::DiffEvo] {
+            let mut d = PairwiseDataset::new();
+            d.push("best", "mid", 0.5);
+            d.push("mid", "low", 0.5);
+            d.push("best", "low", 0.5);
+            d.push("low", "best", 0.25);
+
+            let m = Kemeny {
+                algo,
+                min_obs: 0,
+                ..Default::default()
+            }
+            .fit(&d)
+            .unwrap();
+            let order: Vec<&str> = m.order().collect();
+            assert_eq!(order, vec!["best", "mid", "low"], "{algo:?}");
+        }
+    }
+
+    #[test]
+    fn zero_passes_is_invalid_input() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 1.0);
+        let r = Kemeny {
+            passes: KemenyPasses::Fixed(0),
+            ..Default::default()
+        }
+        .fit(&d);
+        assert!(matches!(r, Err(Error::InvalidInput(_))));
     }
 }

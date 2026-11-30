@@ -71,6 +71,15 @@ impl Default for Lsr {
 }
 
 impl Lsr {
+    /// Rejects a zero step budget: no iterations would return the uniform
+    /// start (power method) or an empty walk as if it were a fit.
+    fn validate(&self) -> Result<()> {
+        match self.steps {
+            0 => Err(Error::InvalidInput("lsr steps must be at least 1".into())),
+            _ => Ok(()),
+        }
+    }
+
     fn power_method(
         &self,
         chain: &Chain,
@@ -151,6 +160,7 @@ impl Ranker for Lsr {
     type Model = LsrModel;
 
     fn fit_opts(&self, data: &PairwiseDataset, opts: &FitOptions<'_>) -> Result<LsrModel> {
+        self.validate()?;
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
@@ -173,6 +183,7 @@ impl Ranker for Lsr {
         init: &LsrModel,
         opts: &FitOptions<'_>,
     ) -> Result<LsrModel> {
+        self.validate()?;
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
@@ -182,7 +193,7 @@ impl Ranker for Lsr {
         let mut pi = vec![1.0 / n as f64; n];
         for (name, s) in init.scores() {
             if let Some(id) = data.interner().get(name) {
-                pi[id as usize] = s.exp() * chain.degree[id as usize].max(EPS).sqrt();
+                pi[id as usize] = s.exp() * chain.degree[id as usize].max(EPS);
             }
         }
         let total: f64 = pi.iter().sum();
@@ -271,10 +282,17 @@ impl Chain {
             .sqrt()
     }
 
-    /// Shared post-processing: discount degree, move to log scale, center.
+    /// Turns the stationary distribution into log-strengths: discount degree,
+    /// move to log scale, center.
+    ///
+    /// Rows are normalized by `degree` at build time, so the chain is the
+    /// *jump* chain of the LSR rate matrix and its stationary mass is
+    /// `πᵢ ∝ strengthᵢ · degreeᵢ`; dividing by the full degree recovers the
+    /// strengths. v1 divided by `sqrt(degree)`, which halves the correction
+    /// (a 3:1 record came out as √3:1) — a deliberate break from v1 parity.
     fn finalize(&self, mut pi: Vec<f64>) -> Vec<f64> {
         for (i, x) in pi.iter_mut().enumerate() {
-            *x = (*x / self.degree[i].max(EPS).sqrt()).ln();
+            *x = (*x / self.degree[i].max(EPS)).ln();
         }
 
         let avg = pi.iter().sum::<f64>() / pi.len() as f64;
@@ -373,5 +391,37 @@ mod tests {
         let sa: Vec<f64> = a.scores().map(|(_, s)| s).collect();
         let sb: Vec<f64> = b.scores().map(|(_, s)| s).collect();
         assert_eq!(sa, sb, "bitwise deterministic across runs");
+    }
+
+    /// A 3:1 head-to-head record is a 3:1 strength ratio, so the log-scores
+    /// must sit `ln 3` apart (a `sqrt(degree)` discount gives `ln √3`), and a
+    /// warm start from the answer must stay on it.
+    #[test]
+    fn head_to_head_record_recovers_the_strength_ratio() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 3.0);
+        d.push("b", "a", 1.0);
+
+        let lsr = Lsr::default();
+        let cold = lsr.fit(&d).unwrap();
+        let warm = lsr.fit_warm(&d, &cold).unwrap();
+
+        for m in [cold, warm] {
+            let s: Vec<f64> = m.scores().map(|(_, s)| s).collect();
+            let gap = s[0] - s[1];
+            assert!((gap - 3.0_f64.ln()).abs() < 1e-9, "gap {gap}");
+        }
+    }
+
+    #[test]
+    fn zero_steps_is_invalid_input() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 1.0);
+        let r = Lsr {
+            steps: 0,
+            ..Default::default()
+        }
+        .fit(&d);
+        assert!(matches!(r, Err(Error::InvalidInput(_))));
     }
 }

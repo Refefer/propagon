@@ -75,6 +75,12 @@ pub struct WinRateModel {
 }
 
 impl WinRateModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &WinRate {
+        &self.params
+    }
+
     /// v1-compatible Wilson statistic: the **upper** interval bound for
     /// P90/P95 (v1 ranked by the optimistic end), the point estimate for P50.
     fn statistic(&self, idx: usize) -> f64 {

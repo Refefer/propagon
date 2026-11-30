@@ -4,7 +4,8 @@
 //!
 //! Tiers (see `scripts/capture_golden.sh`):
 //! - **T (tolerance)**: numeric agreement per entity — rate, glicko2,
-//!   btm-mm, btm-lr, kemeny (insertion), lsr (power), page-rank.
+//!   btm-mm, btm-lr, kemeny (insertion), lsr (power, degree-corrected —
+//!   see `lsr_matches_degree_corrected_golden`), page-rank.
 //! - **S (sanity)**: rank correlation ≥ 0.95 — es-rum, birank (their RNG
 //!   streams legitimately differ from v1's retired `random`/xorshift crates).
 //!
@@ -156,13 +157,70 @@ fn kemeny_matches_golden() -> TestResult {
     )
 }
 
+/// Half log-degree per entity of the LSR chain on the example edges, where
+/// degree is half an entity's weighted losses (`winner loser [weight]` rows).
+fn lsr_half_log_degree() -> Result<HashMap<String, f64>, Box<dyn std::error::Error>> {
+    let text = std::fs::read_to_string(repo(EDGES))?;
+    let mut losses: HashMap<String, f64> = HashMap::new();
+
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(_), Some(loser)) = (it.next(), it.next()) else {
+            continue;
+        };
+        let weight: f64 = match it.next() {
+            Some(t) => t.parse()?,
+            None => 1.0,
+        };
+        *losses.entry(loser.to_string()).or_default() += weight;
+    }
+
+    Ok(losses
+        .into_iter()
+        .map(|(id, lost)| (id, 0.5 * (lost / 2.0).ln()))
+        .collect())
+}
+
+/// v1 discounted the stationary mass by sqrt(degree); v2 divides by the full
+/// degree (the correct jump-chain correction). The chain is unchanged, so the
+/// v1 golden maps onto v2 exactly: subtract the missing half log-degree and
+/// re-center.
 #[test]
-fn lsr_matches_golden() -> TestResult {
-    assert_tier_t(
-        &["tournament", "luce-spectral-ranking", "--steps", "20"],
-        "lsr.out",
-        2e-3,
-    )
+fn lsr_matches_degree_corrected_golden() -> TestResult {
+    let got = parse(&run(&[
+        "tournament",
+        "luce-spectral-ranking",
+        "--steps",
+        "20",
+    ])?)?;
+    let want = golden("lsr.out")?;
+    let half_log_degree = lsr_half_log_degree()?;
+    assert_eq!(got.len(), want.len(), "lsr.out: entity count");
+
+    let correction = |id: &String| -> Result<f64, String> {
+        half_log_degree
+            .get(id)
+            .copied()
+            .ok_or_else(|| format!("lsr.out: no losses for {id}"))
+    };
+    let mut shift = 0.0;
+    for id in want.keys() {
+        shift += correction(id)?;
+    }
+    shift /= want.len() as f64;
+
+    for (id, want_cols) in &want {
+        let g = got
+            .get(id)
+            .ok_or_else(|| format!("lsr.out: missing {id}"))?[0];
+        let expected = want_cols[0] - correction(id)? + shift;
+        assert!(
+            (g - expected).abs() < 2e-3,
+            "lsr.out {id}: v2 {g} vs degree-corrected v1 {expected}"
+        );
+    }
+
+    Ok(())
 }
 
 #[test]

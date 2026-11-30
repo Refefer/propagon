@@ -121,6 +121,12 @@ pub struct WengLinModel {
 }
 
 impl WengLinModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &WengLin {
+        &self.params
+    }
+
     /// `(name, rating)` for every seen player.
     pub fn ratings(&self) -> impl Iterator<Item = (&str, Rating)> {
         self.names.names().zip(self.players.iter().copied())

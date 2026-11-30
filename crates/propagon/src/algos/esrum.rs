@@ -78,25 +78,28 @@ impl Default for EsRum {
     }
 }
 
-/// Aggregated comparison graph: `comps[i]` lists `(opponent, wins_of_i, games)`.
-type CompGraph = Vec<Vec<(usize, (usize, usize))>>;
+/// Aggregated comparison graph: `comps[i]` lists `(opponent, wins_of_i, games)`
+/// as summed row weights. Kept fractional: a half-win tie is a weight of 0.5,
+/// which an integer count would truncate to nothing.
+type CompGraph = Vec<Vec<(usize, (f64, f64))>>;
 
 impl EsRum {
+    /// Aggregates rows into per-entity opponent records, each seeded with
+    /// the `prior` pseudo-count (`prior` wins out of `2 · prior` games).
     fn build_graph(&self, data: &PairwiseDataset) -> CompGraph {
         let n = data.n_entities();
-        let mut maps: Vec<HashMap<usize, (usize, usize)>> = vec![HashMap::new(); n];
+        let seed = (self.prior as f64, 2.0 * self.prior as f64);
+        let mut maps: Vec<HashMap<usize, (f64, f64)>> = vec![HashMap::new(); n];
+
         for (w, l, x) in data.rows() {
-            let margin = x as usize;
-            let e = maps[w as usize]
-                .entry(l as usize)
-                .or_insert((self.prior, 2 * self.prior));
+            let margin = f64::from(x);
+            let e = maps[w as usize].entry(l as usize).or_insert(seed);
             e.0 += margin;
             e.1 += margin;
-            let e = maps[l as usize]
-                .entry(w as usize)
-                .or_insert((self.prior, 2 * self.prior));
+            let e = maps[l as usize].entry(w as usize).or_insert(seed);
             e.1 += margin;
         }
+
         maps.into_iter()
             .map(|m| {
                 let mut v: Vec<_> = m.into_iter().collect();
@@ -112,10 +115,7 @@ impl EsRum {
             .iter()
             .enumerate()
             .map(|(idx, comps)| {
-                let r = comps
-                    .iter()
-                    .map(|(_, (w, n))| *w as f64 / (*n).max(1) as f64)
-                    .sum::<f64>()
+                let r = comps.iter().map(|(_, (w, n))| *w / n.max(1.0)).sum::<f64>()
                     / comps.len().max(1) as f64;
                 (idx, r)
             })
@@ -135,7 +135,7 @@ impl EsRum {
     /// Fitness of one entity's `(μ, σ)` against its comparison record:
     /// weighted absolute gap between predicted and observed win rates, plus
     /// L2 regularization (v1 `score`).
-    fn score(&self, dist: &[f64; 2], comps: &[(usize, (usize, usize))], all: &[[f64; 2]]) -> f64 {
+    fn score(&self, dist: &[f64; 2], comps: &[(usize, (f64, f64))], all: &[[f64; 2]]) -> f64 {
         let mut s_mu = dist[0];
         let mut s_sigma = dist[1];
         self.distribution.bound(&mut s_sigma);
@@ -150,7 +150,7 @@ impl EsRum {
                 // P(this beats opponent) = CDF of N(e_mu - s_mu, s_sigma + e_sigma) at 0.
                 let sd = s_sigma + e_sigma;
                 let rate = mathx::norm_cdf((0.0 - (e_mu - s_mu)) / sd);
-                *n as f64 * (rate - *wins as f64 / *n as f64).abs()
+                *n * (rate - *wins / *n).abs()
             })
             .sum::<f64>()
             / comps.len().max(1) as f64;
@@ -317,7 +317,7 @@ impl Ranker for EsRum {
         // Bound, filter by min_obs, and normalize (location/scale free).
         let keep: Vec<bool> = graph
             .iter()
-            .map(|comps| comps.iter().map(|(_, (_, n))| n).sum::<usize>() >= self.min_obs)
+            .map(|comps| comps.iter().map(|(_, (_, n))| n).sum::<f64>() >= self.min_obs as f64)
             .collect();
 
         let mut names = Interner::new();
@@ -487,5 +487,19 @@ mod tests {
         let mut buf2 = Vec::new();
         m2.save_jsonl(&mut buf2).unwrap();
         assert_eq!(buf, buf2);
+    }
+
+    /// Fractional weights (half-win ties) must reach the comparison record;
+    /// truncating them to integers dropped the rows entirely.
+    #[test]
+    fn fractional_weights_are_not_truncated() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 0.5);
+        d.push("b", "a", 0.5);
+        d.push("a", "b", 2.0);
+
+        let graph = EsRum::default().build_graph(&d);
+        assert_eq!(graph[0], vec![(1, (2.5, 3.0))]);
+        assert_eq!(graph[1], vec![(0, (0.5, 3.0))]);
     }
 }

@@ -211,8 +211,11 @@ macro_rules! online_algo {
             let model = $crate::errors::MapWit::map_wit(
                 <$core as ::propagon::RankModel>::load_jsonl(state.as_bytes()),
             )?;
+            // Resume under the parameters the state was saved with, not the
+            // defaults: `update` on the resource runs this stored algorithm.
+            let algo: $algo = *model.params();
             ::core::result::Result::Ok(<$model>::new($wrap {
-                algo: <$algo>::default(),
+                algo,
                 model: ::std::cell::RefCell::new(model),
             }))
         }

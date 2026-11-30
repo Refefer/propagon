@@ -391,7 +391,7 @@ fn tournament_cmd() -> Command {
                 .about("Luce spectral ranking (fast Plackett-Luce estimate)")
                 .arg(opt::<usize>(
                     "steps",
-                    "Power passes / walk steps (0 = auto)",
+                    "Power passes / walk steps (omit for the estimator's default)",
                 ))
                 .arg(
                     Arg::new("estimator")
@@ -456,7 +456,7 @@ fn tournament_cmd() -> Command {
                 .about("Kemeny-optimal consensus ranking")
                 .arg(opt::<usize>(
                     "passes",
-                    "Insertion passes / DE evaluations (0 = auto)",
+                    "Insertion passes / DE evaluations (omit for the algorithm's default)",
                 ))
                 .arg(opt_def::<usize>(
                     "min-obs",

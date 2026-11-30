@@ -131,11 +131,16 @@ impl OpinionPool {
 
     fn pool_log(&self, mat: &[(f64, Vec<Option<f64>>)], n_out: usize) -> Result<Vec<f64>> {
         // ℓⱼ = Σᵢ wᵢ ln pᵢⱼ (weights sum to 1); a zero probability vetoes the
-        // outcome (ℓⱼ = −∞) unless an eps-floor is set.
+        // outcome (ℓⱼ = −∞) unless an eps-floor is set. Under `Missing::Skip`
+        // the sum runs over the sources that quote j and is renormalized by
+        // their weight: leaving it unnormalized would count each absent
+        // source as ln 1, i.e. as certainty the outcome happens.
         let mut logp = vec![f64::NEG_INFINITY; n_out];
         for (j, slot) in logp.iter_mut().enumerate() {
             let mut acc = 0.0;
+            let mut quoted_weight = 0.0;
             let mut vetoed = false;
+
             for (w, row) in mat {
                 let p = match row[j] {
                     Some(p) => p,
@@ -151,9 +156,12 @@ impl OpinionPool {
                     break;
                 }
                 acc += w * p.ln();
+                quoted_weight += w;
             }
-            if !vetoed {
-                *slot = acc;
+
+            // An outcome no source quotes keeps ℓⱼ = −∞ (zero pooled mass).
+            if !vetoed && quoted_weight > 0.0 {
+                *slot = acc / quoted_weight;
             }
         }
         let lse = mathx::logsumexp(&logp);
@@ -307,5 +315,30 @@ mod tests {
         let mut buf2 = Vec::new();
         m2.save_jsonl(&mut buf2).unwrap();
         assert_eq!(buf, buf2);
+    }
+
+    /// Under `Skip`, an outcome quoted low by one source must not outrank
+    /// one quoted higher by every source: the pool is the geometric mean
+    /// over the sources that quote each outcome.
+    #[test]
+    fn log_skip_pools_over_quoting_sources_only() {
+        let mut d = ForecastDataset::new();
+        d.push_source("s1", &[("a", 0.5), ("b", 0.45), ("c", 0.05)])
+            .unwrap();
+        d.push_source("s2", &[("a", 0.5), ("b", 0.5)]).unwrap();
+        let m = OpinionPool {
+            kind: PoolKind::Logarithmic,
+            missing: Missing::Skip,
+            ..Default::default()
+        }
+        .fit(&d)
+        .unwrap();
+        let s: std::collections::HashMap<_, _> = m.scores().collect();
+
+        let (ga, gb, gc) = (0.5, (0.45_f64 * 0.5).sqrt(), 0.05);
+        let total = ga + gb + gc;
+        assert!((s["a"] - ga / total).abs() < 1e-12, "{s:?}");
+        assert!((s["b"] - gb / total).abs() < 1e-12, "{s:?}");
+        assert!((s["c"] - gc / total).abs() < 1e-12, "{s:?}");
     }
 }

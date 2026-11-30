@@ -77,6 +77,19 @@ impl Ranker for Katz {
 
         let mut x = vec![1.0f64; n];
         let mut next = vec![0.0f64; n];
+        let diverged = || {
+            Error::Numeric(format!(
+                "katz series diverged: alpha {} is at or above 1/λ_max for \
+                 this graph — lower --alpha",
+                self.alpha
+            ))
+        };
+        // Successive L1 changes shrink geometrically (ratio α·λ_max) when the
+        // series converges, so a budget that ends with the change no smaller
+        // than it began is a slow divergence the magnitude guard never saw.
+        let mut first_change = None;
+        let mut last_change = 0.0;
+        let mut converged = false;
 
         for _ in 0..self.iterations {
             for (d, inc) in incoming.iter().enumerate() {
@@ -86,19 +99,23 @@ impl Ranker for Katz {
 
             let magnitude: f64 = next.iter().map(|v| v.abs()).sum();
             if !magnitude.is_finite() || magnitude > 1e12 * n as f64 {
-                return Err(Error::Numeric(format!(
-                    "katz series diverged: alpha {} is at or above 1/λ_max for \
-                     this graph — lower --alpha",
-                    self.alpha
-                )));
+                return Err(diverged());
             }
 
             let change: f64 = x.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
             std::mem::swap(&mut x, &mut next);
+            first_change.get_or_insert(change);
+            last_change = change;
 
             if change < self.tolerance {
+                converged = true;
                 break;
             }
+        }
+
+        match first_change {
+            Some(first) if !converged && last_change >= first => return Err(diverged()),
+            Some(_) | None => {}
         }
 
         // Report Σ_{k≥1} (walks only): subtract the constant injection.
@@ -166,5 +183,24 @@ mod tests {
         let mut second = Vec::new();
         loaded.save_jsonl(&mut second).unwrap();
         assert_eq!(first, second);
+    }
+
+    /// Just above 1/λ_max the series grows too slowly to trip the magnitude
+    /// guard within the budget; it must still be reported, not returned as
+    /// scores that merely count iterations.
+    #[test]
+    fn slow_divergence_is_a_typed_error() {
+        let mut g = GraphDataset::new();
+        g.push("a", "b", 1.0);
+        g.push("b", "a", 1.0);
+
+        for alpha in [1.0, 1.01] {
+            let r = Katz {
+                alpha,
+                ..Default::default()
+            }
+            .fit(&g);
+            assert!(matches!(r, Err(Error::Numeric(_))), "alpha {alpha}");
+        }
     }
 }

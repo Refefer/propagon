@@ -56,6 +56,12 @@ pub struct EloModel {
 impl_simple_score_model!(EloModel, "elo");
 
 impl EloModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &Elo {
+        &self.params
+    }
+
     fn idx(&mut self, name: &str) -> usize {
         let idx = self.names.intern(name) as usize;
         if idx == self.scores.len() {
