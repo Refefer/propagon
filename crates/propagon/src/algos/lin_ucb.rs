@@ -25,6 +25,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_same_params;
 use crate::dataset::ContextualRewardsDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -368,6 +369,7 @@ impl OnlineRanker for LinUcb {
         data: &ContextualRewardsDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        require_same_params(&model.params, self)?;
         if !(self.ridge.is_finite() && self.ridge > 0.0) {
             return Err(Error::InvalidInput(format!(
                 "ridge must be positive and finite, got {}",

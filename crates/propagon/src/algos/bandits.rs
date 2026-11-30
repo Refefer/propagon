@@ -21,6 +21,7 @@ use rand_distr::{Beta, Distribution, Normal};
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_same_params;
 use crate::dataset::RewardsDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -490,6 +491,7 @@ impl OnlineRanker for Bandit {
         data: &RewardsDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        require_same_params(&model.params, self)?;
         let bounded = matches!(
             self.policy,
             BanditPolicy::ThompsonBeta { .. }

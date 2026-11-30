@@ -276,3 +276,12 @@ def test_rank_centrality_errors_when_it_stops_at_the_cap():
         d.push(f"e{i + 1:02}", f"e{i:02}", 1.0)
     with pytest.raises(pg.NumericError, match="raise iterations"):
         pg.RankCentrality().fit(d)
+
+
+def test_online_update_rejects_a_differently_configured_updater():
+    d = pg.GamesDataset()
+    d.push_pair("a", "b")
+    model = pg.Elo(k=16.0).fit(d)
+    with pytest.raises(pg.ParamMismatchError):
+        pg.Elo(k=32.0).update(model, d)
+    pg.Elo(k=16.0).update(model, d)

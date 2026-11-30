@@ -32,6 +32,25 @@ pub(crate) fn max_relative_change(pairs: impl Iterator<Item = (f64, f64)>) -> f6
         .fold(0.0, f64::max)
 }
 
+/// Fails unless an online model is being updated by the algorithm
+/// configuration it was built with.
+///
+/// An online model's state is only meaningful under the parameters that
+/// produced it: ratings accumulated at one K-factor, or counts gathered
+/// under one policy, silently become something else when a differently
+/// configured updater folds more rows in. Every `update` checks this first.
+pub(crate) fn require_same_params<P: PartialEq + std::fmt::Debug>(
+    model: &P,
+    updater: &P,
+) -> Result<()> {
+    match model == updater {
+        true => Ok(()),
+        false => Err(Error::ParamMismatch(format!(
+            "model was built with {model:?}, updater configured with {updater:?}"
+        ))),
+    }
+}
+
 /// Fails unless every row weight is a usable game count: finite and
 /// strictly positive.
 ///
@@ -311,6 +330,67 @@ mod tests {
 
     /// Count-based fitters refuse weights that are not usable counts
     /// instead of returning NaN or out-of-range scores as a fit.
+    /// An online model only updates under the configuration that built it;
+    /// a differently configured updater is refused before it reads a row.
+    #[test]
+    fn online_updates_reject_a_different_configuration() {
+        use crate::OnlineRanker;
+        use crate::algos::{Elo, LinUcb, Lmsr, MovElo, SlidingWindowUcb, TdValue};
+
+        macro_rules! refuses {
+            ($built:expr, $other:expr) => {{
+                let mut model = $built.init();
+                let empty = Default::default();
+                assert!(
+                    matches!(
+                        $other.update(&mut model, &empty),
+                        Err(Error::ParamMismatch(_))
+                    ),
+                    "{:?} accepted an update from {:?}",
+                    $built,
+                    $other
+                );
+            }};
+        }
+
+        refuses!(
+            Elo::default(),
+            Elo {
+                k: 99.0,
+                ..Default::default()
+            }
+        );
+        refuses!(
+            MovElo::default(),
+            MovElo {
+                k: 99.0,
+                ..Default::default()
+            }
+        );
+        refuses!(
+            TdValue::default(),
+            TdValue {
+                alpha: 0.9,
+                ..Default::default()
+            }
+        );
+        refuses!(Lmsr::default(), Lmsr { b: 99.0 });
+        refuses!(
+            LinUcb::default(),
+            LinUcb {
+                alpha: 9.0,
+                ..Default::default()
+            }
+        );
+        refuses!(
+            SlidingWindowUcb::default(),
+            SlidingWindowUcb {
+                window: 7,
+                ..Default::default()
+            }
+        );
+    }
+
     #[test]
     fn count_fitters_reject_unusable_weights() {
         use crate::Ranker;

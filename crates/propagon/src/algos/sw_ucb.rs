@@ -24,6 +24,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_same_params;
 use crate::dataset::RewardsDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -314,6 +315,7 @@ impl OnlineRanker for SlidingWindowUcb {
         data: &RewardsDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        require_same_params(&model.params, self)?;
         model.ensure_window()?;
         for (arm, reward) in data.rows() {
             let name = data.interner().resolve(arm);
