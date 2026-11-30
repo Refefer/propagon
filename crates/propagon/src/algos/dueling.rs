@@ -540,6 +540,15 @@ impl OnlineRanker for DuelingBandit {
                     staged.names.resolve(wi)
                 )));
             }
+            // Weights are duel counts feeding Beta posteriors and UCB
+            // ratios; a negative or NaN count poisons both.
+            if !(x.is_finite() && x >= 0.0) {
+                return Err(Error::InvalidInput(format!(
+                    "duel weights must be finite and non-negative, got {x} for {:?} over {:?}",
+                    staged.names.resolve(wi),
+                    staged.names.resolve(li)
+                )));
+            }
             *staged.wins.entry((wi, li)).or_default() += f64::from(x);
         }
 

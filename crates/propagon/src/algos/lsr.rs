@@ -16,7 +16,7 @@ use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, require_positive_weights};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -170,6 +170,7 @@ impl Ranker for Lsr {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_positive_weights(data, "lsr")?;
         let chain = Chain::build(data);
         let (err, scores) = parallel::run_scoped(opts, || match self.estimator {
             Estimator::PowerMethod => self.power_method(&chain, None, opts.progress),
@@ -193,6 +194,7 @@ impl Ranker for Lsr {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_positive_weights(data, "lsr")?;
         let chain = Chain::build(data);
         // Invert the log/degree transform to recover a starting distribution.
         let n = data.n_entities();

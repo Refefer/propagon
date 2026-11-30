@@ -13,7 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, reject_self_pairs, require_positive_weights};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -56,6 +56,8 @@ impl Ranker for Colley {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_positive_weights(data, "colley")?;
+        reject_self_pairs(data, "colley")?;
 
         let n = data.n_entities();
         let mut c = SparseSymmetric::new(n);

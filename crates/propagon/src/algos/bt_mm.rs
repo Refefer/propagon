@@ -18,7 +18,7 @@ use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::max_relative_change;
+use crate::algos::common::{max_relative_change, require_positive_weights};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -91,6 +91,7 @@ impl BradleyTerryMM {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_positive_weights(data, "btm-mm")?;
         let progress = opts.progress;
         let (mut rows, undef, winless) = self.prepare(data);
 

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::dataset::GamesDataset;
+use crate::dataset::{GamesDataset, PairwiseDataset};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
 
@@ -30,6 +30,41 @@ pub(crate) fn max_relative_change(pairs: impl Iterator<Item = (f64, f64)>) -> f6
             }
         })
         .fold(0.0, f64::max)
+}
+
+/// Fails unless every row weight is a usable game count: finite and
+/// strictly positive.
+///
+/// Count-based fitters divide by per-entity totals, so a zero-weight row
+/// (an entity with zero games) gives `0/0`, a negative one gives strengths
+/// outside the model's range, and a NaN spreads to every entity — all
+/// returned as a successful fit. The error names the first offending row.
+pub(crate) fn require_positive_weights(data: &PairwiseDataset, algorithm: &str) -> Result<()> {
+    match data.rows().find(|&(_, _, x)| !(x.is_finite() && x > 0.0)) {
+        None => Ok(()),
+        Some((w, l, x)) => Err(Error::InvalidInput(format!(
+            "{algorithm}: row weights are game counts and must be finite and positive; \
+             got {x} for {:?} over {:?}",
+            data.interner().resolve(w),
+            data.interner().resolve(l)
+        ))),
+    }
+}
+
+/// Fails if any row compares an entity with itself.
+///
+/// Laplacian-style assemblies add a row's weight to both endpoints' diagonal
+/// and subtract it off-diagonal; with `winner == loser` the diagonal gains
+/// weight no off-diagonal entry balances, which silently shifts everyone's
+/// rating.
+pub(crate) fn reject_self_pairs(data: &PairwiseDataset, algorithm: &str) -> Result<()> {
+    match data.rows().find(|&(w, l, _)| w == l) {
+        None => Ok(()),
+        Some((w, _, _)) => Err(Error::InvalidInput(format!(
+            "{algorithm}: {:?} is compared with itself; drop self-pairs",
+            data.interner().resolve(w)
+        ))),
+    }
 }
 
 /// Groups the entities that appear in `edges` into the connected components
@@ -273,6 +308,58 @@ mod tests {
     };
     use crate::dataset::{PairwiseDataset, RankingsDataset};
     use crate::traits::Ranker;
+
+    /// Count-based fitters refuse weights that are not usable counts
+    /// instead of returning NaN or out-of-range scores as a fit.
+    #[test]
+    fn count_fitters_reject_unusable_weights() {
+        use crate::Ranker;
+        use crate::algos::{BradleyTerryMM, Colley, Lsr, RandomWalker};
+
+        for bad in [0.0f32, -1.0, f32::NAN, f32::INFINITY] {
+            let mut d = PairwiseDataset::new();
+            d.push("a", "b", 1.0);
+            d.push("b", "a", 1.0);
+            d.push("c", "a", bad);
+
+            let outcomes = [
+                BradleyTerryMM::default().fit(&d).err(),
+                Lsr::default().fit(&d).err(),
+                RandomWalker::default().fit(&d).err(),
+                Colley::default().fit(&d).err(),
+            ];
+            for e in outcomes {
+                assert!(
+                    matches!(e, Some(Error::InvalidInput(_))),
+                    "weight {bad}: {e:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn laplacian_fitters_reject_self_pairs() {
+        use crate::Ranker;
+        use crate::algos::{Colley, HodgeRank, Massey};
+
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 1.0);
+        d.push("b", "c", 1.0);
+        d.push("b", "b", 5.0);
+
+        assert!(matches!(
+            Colley::default().fit(&d),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            Massey::default().fit(&d),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            HodgeRank::default().fit(&d),
+            Err(Error::InvalidInput(_))
+        ));
+    }
 
     #[test]
     fn connectivity_ignores_unseen_entities_and_counts_groups() {
