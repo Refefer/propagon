@@ -16,15 +16,17 @@
 //! `S` is never materialized: every matvec uses
 //! `Sx = ½(n·(𝟙ᵀx)·𝟙 + C(Cᵀx))` — two sparse passes over the comparison
 //! pairs. The Fiedler vector comes from shifted power iteration on
-//! `M = σI − L` (σ = a Gershgorin bound, so `M ⪰ 0`) with the all-ones
-//! direction projected out each step.
+//! `M = σI − L` with the all-ones direction projected out each step, where
+//! `σ = max degree` bounds `L` on that subspace (so `M ⪰ 0` there).
 //!
 //! Gotchas: items sharing no comparisons still get `S_ij = n/2 > 0`, so the
 //! Laplacian is connected and the solve always succeeds — but on genuinely
 //! disconnected *data* the relative placement of the blocks is meaningless.
 //! A near-zero eigengap (perfectly symmetric data) slows convergence; the
-//! iteration cap then returns the best iterate with a warning, which still
-//! orders sensibly.
+//! iteration cap then returns the last iterate with a warning, and that
+//! iterate still depends on the seed — raise `iterations` if the warning
+//! appears. Data with no decisive pair at all (every pair tied) has no
+//! seriation axis and scores every entity `0`.
 
 use std::collections::HashMap;
 
@@ -150,12 +152,17 @@ impl Ranker for SerialRank {
         let n = data.n_entities();
         let net = NetComparisons::build(data);
 
-        // Degrees d = S·𝟙 and the Gershgorin shift σ ≥ λ_max(L).
+        // Degrees d = S·𝟙 and the shift σ = d_max. The iteration lives on
+        // 𝟙⊥, where S acts as ½CCᵀ ⪰ 0, so L = D − S ⪯ D ⪯ d_max·I there
+        // and M = σI − L ⪰ 0. The generic Gershgorin bound 2·d_max is also
+        // valid but twice as far from the spectrum, which sits in a narrow
+        // band just under d_max: it left the contraction ratio near 1 on
+        // sparse data.
         let mut scratch = vec![0.0f64; n];
         let mut degree = vec![0.0f64; n];
         let ones = vec![1.0f64; n];
         net.s_mul(&ones, &mut scratch, &mut degree);
-        let sigma = 2.0 * degree.iter().copied().fold(0.0f64, f64::max).max(1.0);
+        let sigma = degree.iter().copied().fold(0.0f64, f64::max);
 
         let scores = parallel::run_scoped(opts, || {
             let progress = opts.progress;
@@ -230,6 +237,66 @@ fn project_and_normalize(v: &mut [f64]) {
 mod tests {
     use super::*;
     use crate::RankModel;
+
+    /// Sparse, noisy data (60 entities, 10% of pairs seen, 85% of them in
+    /// the true order) packs the Laplacian's eigenvalues together. The
+    /// default budget must still land on the same ordering as a run given
+    /// twenty times as long, from two different seeds.
+    #[test]
+    fn sparse_data_converges_within_the_default_budget() {
+        let n = 60usize;
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(7);
+        let mut d = PairwiseDataset::new();
+        let name = |i: usize| format!("e{i:02}");
+        for i in 0..n {
+            for j in (i + 1)..n {
+                if rng.random::<f64>() >= 0.10 {
+                    continue;
+                }
+
+                match rng.random::<f64>() < 0.85 {
+                    true => d.push(&name(i), &name(j), 1.0),
+                    false => d.push(&name(j), &name(i), 1.0),
+                }
+            }
+        }
+
+        let order = |m: &SerialRankModel| -> Vec<String> {
+            m.sorted_scores()
+                .into_iter()
+                .map(|(k, _)| k.to_string())
+                .collect()
+        };
+        let reference = SerialRank {
+            iterations: 20_000,
+            ..Default::default()
+        }
+        .fit(&d)
+        .unwrap();
+
+        for seed in [2014, 1] {
+            let m = SerialRank {
+                seed,
+                ..Default::default()
+            }
+            .fit(&d)
+            .unwrap();
+            assert_eq!(order(&m), order(&reference), "seed {seed}");
+        }
+    }
+
+    /// Every pair tied: no seriation axis, so no entity is placed above
+    /// another (rather than ranking by the random start vector).
+    #[test]
+    fn all_ties_score_zero() {
+        let mut d = PairwiseDataset::new();
+        for (a, b) in [("a", "b"), ("b", "c"), ("a", "c")] {
+            d.push(a, b, 1.0);
+            d.push(b, a, 1.0);
+        }
+        let m = SerialRank::default().fit(&d).unwrap();
+        assert!(m.scores().all(|(_, s)| s == 0.0));
+    }
 
     /// Complete noiseless comparisons from a total order are recovered
     /// exactly (Fogel et al. 2014, exact-recovery regime).

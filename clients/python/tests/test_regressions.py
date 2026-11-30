@@ -167,3 +167,22 @@ def test_portfolio_kelly_reaches_the_optimum_near_the_cap():
 def test_portfolio_kelly_sizes_risky_bets_against_a_sure_one():
     stakes = pg.portfolio_kelly([(1.0, 0.5), (0.6, 3.0), (0.4, 1.0)])
     assert stakes == pytest.approx([0.64, 0.36, 0.0], abs=1e-9)
+
+
+def test_whr_heavy_record_is_centred_on_the_anchor():
+    # Per-player sweeps barely move the common offset when game counts dwarf
+    # the prior draw; the fit used to return a = 68, b = -2 here.
+    d = pg.PairwiseDataset()
+    d.push("a", "b", 6000.0)
+    d.push("b", "a", 4000.0)
+    s = pg.Whr().fit(d).scores()
+    assert s["a"] == pytest.approx(35.2, abs=0.1)
+    assert s["a"] + s["b"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_offense_defense_without_total_support_is_an_error():
+    d = pg.PairwiseDataset()
+    for scorer, opponent, points in [("a", "b", 3), ("b", "c", 2), ("c", "a", 1), ("a", "c", 5)]:
+        d.push(scorer, opponent, float(points))
+    with pytest.raises(pg.NumericError, match="total support"):
+        pg.OffenseDefense().fit(d)

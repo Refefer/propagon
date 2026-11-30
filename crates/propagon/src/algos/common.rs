@@ -32,19 +32,17 @@ pub(crate) fn max_relative_change(pairs: impl Iterator<Item = (f64, f64)>) -> f6
         .fold(0.0, f64::max)
 }
 
-/// Fails unless every entity that appears in `edges` lies in one connected
-/// component of the (undirected) comparison graph.
+/// Groups the entities that appear in `edges` into the connected components
+/// of the (undirected) comparison graph.
 ///
-/// Fitters that place everyone on a single scale need this: two groups that
-/// never met have no common scale, and solving anyway returns numbers whose
-/// cross-group order is an artifact of the solver's start point. Components
-/// are found by union-find over the `n` entity ids; entities with no edge at
-/// all are ignored (they were interned but never compared).
-pub(crate) fn require_connected(
+/// Union-find over the `n` entity ids. Each returned group lists its members
+/// in ascending id order and groups are ordered by their smallest member, so
+/// the result does not depend on edge order. Entities with no edge at all
+/// belong to no group (they were interned but never compared).
+pub(crate) fn connected_components(
     n: usize,
     edges: impl Iterator<Item = (u32, u32)>,
-    algorithm: &str,
-) -> Result<()> {
+) -> Vec<Vec<u32>> {
     fn root(parent: &mut [u32], mut x: u32) -> u32 {
         while parent[x as usize] != x {
             // Path halving keeps the trees shallow without recursion.
@@ -64,14 +62,34 @@ pub(crate) fn require_connected(
         parent[ra as usize] = rb;
     }
 
-    let mut roots: Vec<u32> = (0..n as u32)
-        .filter(|&i| seen[i as usize])
-        .map(|i| root(&mut parent, i))
-        .collect();
-    roots.sort_unstable();
-    roots.dedup();
+    let mut slot_of_root: Vec<Option<usize>> = vec![None; n];
+    let mut groups: Vec<Vec<u32>> = Vec::new();
 
-    match roots.len() {
+    for i in (0..n as u32).filter(|&i| seen[i as usize]) {
+        let r = root(&mut parent, i) as usize;
+        let slot = *slot_of_root[r].get_or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[slot].push(i);
+    }
+
+    groups
+}
+
+/// Fails unless every entity that appears in `edges` lies in one connected
+/// component of the (undirected) comparison graph.
+///
+/// Fitters that place everyone on a single scale need this: two groups that
+/// never met have no common scale, and solving anyway returns numbers whose
+/// cross-group order is an artifact of the solver's start point. Entities
+/// with no edge at all are ignored (see [`connected_components`]).
+pub(crate) fn require_connected(
+    n: usize,
+    edges: impl Iterator<Item = (u32, u32)>,
+    algorithm: &str,
+) -> Result<()> {
+    match connected_components(n, edges).len() {
         0 | 1 => Ok(()),
         k => Err(Error::Numeric(format!(
             "{algorithm}: the comparison graph is disconnected ({k} groups \

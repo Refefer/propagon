@@ -15,10 +15,14 @@
 //! both directions of every game (winner's points and loser's points), the
 //! same convention Keener uses.
 //!
-//! Gotcha: balancing requires full support. An entity that never scores (or
-//! never concedes) drives its rating to zero and the iteration has no fixed
-//! point — surfaced as a numeric error naming the entity; the paper's
-//! ε-perturbation fix is the caller's job, applied to the data.
+//! Gotcha: balancing requires total support. An entity that never scores (or
+//! never concedes) drives its rating to zero — surfaced as a numeric error
+//! naming the entity. A matrix whose support is merely not total (some
+//! scoring pair lies on no balanced assignment) has no fixed point either,
+//! but its ratings drift slowly instead of collapsing, so that case shows up
+//! as failing to reach the tolerance within the sweep budget and is a numeric
+//! error too. The paper's ε-perturbation fix is the caller's job, applied to
+//! the data.
 
 use std::collections::HashMap;
 
@@ -155,6 +159,7 @@ impl Ranker for OffenseDefense {
 
         let mut o = vec![0.0f64; n];
         let mut d = vec![1.0f64; n];
+        let mut last_rel = f64::INFINITY;
         let mut converged = false;
 
         for it in 0..self.iterations {
@@ -201,6 +206,8 @@ impl Ranker for OffenseDefense {
 
             progress.update(it as u64 + 1);
 
+            last_rel = rel;
+
             if rel < self.tolerance {
                 converged = true;
                 break;
@@ -209,12 +216,17 @@ impl Ranker for OffenseDefense {
 
         progress.finish();
 
+        // Without total support there is no fixed point: ratings drift
+        // forever and the iterate at the cap is a function of the cap, so it
+        // is not returned as a fit.
         if !converged {
-            log::warn!(
-                "offense-defense stopped at the {}-sweep cap before reaching tolerance {:e}",
-                self.iterations,
-                self.tolerance
-            );
+            return Err(Error::Numeric(format!(
+                "offense-defense did not reach a fixed point in {} sweeps (relative \
+                 change {last_rel:e}, tolerance {:e}); the score matrix likely lacks \
+                 total support (some scoring pair cannot be balanced), so perturb \
+                 the data, or raise iterations if the fit is only slow",
+                self.iterations, self.tolerance
+            )));
         }
 
         let scores: Vec<f64> = o.iter().zip(&d).map(|(o, d)| o / d).collect();
@@ -284,6 +296,22 @@ mod tests {
         data.push("c", "b", 14.0);
         let m = OffenseDefense::default().fit(&data).unwrap();
         assert_eq!(m.sorted_scores()[0].0, "a");
+    }
+
+    /// Every entity scores and concedes, but b's only points come against c
+    /// and c's only against a while a also scores on c: the (c, a) entry lies
+    /// on no positive diagonal, so the ratings drift without a fixed point.
+    #[test]
+    fn partial_support_is_a_numeric_error() {
+        let mut data = PairwiseDataset::new();
+        data.push("a", "b", 3.0);
+        data.push("b", "c", 2.0);
+        data.push("c", "a", 1.0);
+        data.push("a", "c", 5.0);
+        match OffenseDefense::default().fit(&data) {
+            Err(Error::Numeric(msg)) => assert!(msg.contains("total support"), "{msg}"),
+            other => panic!("expected Numeric error, got {other:?}"),
+        }
     }
 
     #[test]
