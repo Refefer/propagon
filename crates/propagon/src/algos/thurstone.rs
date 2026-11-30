@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, require_connected};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -90,6 +90,11 @@ impl Ranker for ThurstoneMosteller {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_connected(
+            data.n_entities(),
+            data.rows().map(|(w, l, _)| (w, l)),
+            "thurstone",
+        )?;
         if !(self.pseudo_count >= 0.0 && self.pseudo_count.is_finite()) {
             return Err(Error::InvalidInput(format!(
                 "pseudo_count must be finite and >= 0, got {}",

@@ -1,11 +1,12 @@
 //! Shared plumbing for model types: the `{id, score}` line format, a
 //! macro implementing [`RankModel`](crate::RankModel) for models whose entire
-//! state is one `f64` per entity, and the convergence statistic shared by
-//! the MM-family fitters.
+//! state is one `f64` per entity, the convergence statistic shared by
+//! the MM-family fitters, and the connectivity check for single-scale fits.
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::dataset::GamesDataset;
+use crate::error::{Error, Result};
 use crate::interner::Interner;
 
 /// Largest relative change between two strength vectors, given as
@@ -29,6 +30,68 @@ pub(crate) fn max_relative_change(pairs: impl Iterator<Item = (f64, f64)>) -> f6
             }
         })
         .fold(0.0, f64::max)
+}
+
+/// Fails unless every entity that appears in `edges` lies in one connected
+/// component of the (undirected) comparison graph.
+///
+/// Fitters that place everyone on a single scale need this: two groups that
+/// never met have no common scale, and solving anyway returns numbers whose
+/// cross-group order is an artifact of the solver's start point. Components
+/// are found by union-find over the `n` entity ids; entities with no edge at
+/// all are ignored (they were interned but never compared).
+pub(crate) fn require_connected(
+    n: usize,
+    edges: impl Iterator<Item = (u32, u32)>,
+    algorithm: &str,
+) -> Result<()> {
+    fn root(parent: &mut [u32], mut x: u32) -> u32 {
+        while parent[x as usize] != x {
+            // Path halving keeps the trees shallow without recursion.
+            parent[x as usize] = parent[parent[x as usize] as usize];
+            x = parent[x as usize];
+        }
+        x
+    }
+
+    let mut parent: Vec<u32> = (0..n as u32).collect();
+    let mut seen = vec![false; n];
+
+    for (a, b) in edges {
+        seen[a as usize] = true;
+        seen[b as usize] = true;
+        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+        parent[ra as usize] = rb;
+    }
+
+    let mut roots: Vec<u32> = (0..n as u32)
+        .filter(|&i| seen[i as usize])
+        .map(|i| root(&mut parent, i))
+        .collect();
+    roots.sort_unstable();
+    roots.dedup();
+
+    match roots.len() {
+        0 | 1 => Ok(()),
+        k => Err(Error::Numeric(format!(
+            "{algorithm}: the comparison graph is disconnected ({k} groups \
+             that never met); they share no common scale — fit each group \
+             separately or add comparisons that bridge them"
+        ))),
+    }
+}
+
+/// The comparison-graph edges of a games dataset for [`require_connected`]:
+/// each game links its first side-1 player to every other participant, which
+/// is enough to put the whole game in one component.
+pub(crate) fn game_links(data: &GamesDataset) -> impl Iterator<Item = (u32, u32)> + '_ {
+    data.games().flat_map(|view| {
+        let anchor = view.side1.first().copied();
+        view.side1
+            .iter()
+            .chain(view.side2)
+            .filter_map(move |&p| anchor.map(|a| (a, p)))
+    })
 }
 
 /// One entity line in a simple score model file.
@@ -121,3 +184,68 @@ macro_rules! impl_simple_score_model {
 }
 
 pub(crate) use impl_simple_score_model;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::algos::{
+        GeneralizedBt, HodgeRank, ILsr, Massey, TeamBradleyTerry, ThurstoneMosteller,
+    };
+    use crate::dataset::{PairwiseDataset, RankingsDataset};
+    use crate::traits::Ranker;
+
+    #[test]
+    fn connectivity_ignores_unseen_entities_and_counts_groups() {
+        assert!(require_connected(5, [(0, 1), (1, 2)].into_iter(), "t").is_ok());
+        assert!(require_connected(3, std::iter::empty(), "t").is_ok());
+        let err = require_connected(5, [(0, 1), (2, 3)].into_iter(), "t").unwrap_err();
+        assert!(err.to_string().contains("2 groups"), "{err}");
+    }
+
+    /// Two leagues that never met: every single-scale fitter must refuse
+    /// rather than return one merged ranking.
+    #[test]
+    fn single_scale_fitters_reject_disconnected_data() {
+        let rows = [
+            ("a", "b"),
+            ("b", "a"),
+            ("a", "b"),
+            ("x", "y"),
+            ("y", "x"),
+            ("x", "y"),
+        ];
+        let mut pairs = PairwiseDataset::new();
+        let mut games = GamesDataset::new();
+        let mut ballots = RankingsDataset::new();
+
+        for (w, l) in rows {
+            pairs.push(w, l, 1.0);
+            games.push_pair(w, l, 1.0).unwrap();
+            ballots.push_ranking([w, l]).unwrap();
+        }
+
+        let disconnected = |r: Result<()>, name: &str| {
+            let err = r.expect_err(name);
+            assert!(matches!(err, Error::Numeric(_)), "{name}: {err}");
+            assert!(err.to_string().contains("disconnected"), "{name}: {err}");
+        };
+        disconnected(Massey::default().fit(&pairs).map(|_| ()), "massey");
+        disconnected(HodgeRank::default().fit(&pairs).map(|_| ()), "hodge");
+        disconnected(ILsr::default().fit(&pairs).map(|_| ()), "i-lsr");
+        disconnected(
+            ILsr::default()
+                .fit_rankings_opts(&ballots, &crate::FitOptions::default())
+                .map(|_| ()),
+            "i-lsr rankings",
+        );
+        disconnected(
+            ThurstoneMosteller::default().fit(&pairs).map(|_| ()),
+            "thurstone",
+        );
+        disconnected(GeneralizedBt::default().fit(&games).map(|_| ()), "gbt");
+        disconnected(
+            TeamBradleyTerry::default().fit(&games).map(|_| ()),
+            "team-bt",
+        );
+    }
+}

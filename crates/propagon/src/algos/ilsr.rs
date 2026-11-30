@@ -24,7 +24,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, require_connected};
 use crate::dataset::{PairwiseDataset, RankingsDataset};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -161,6 +161,13 @@ impl ILsr {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        // A ballot links all its items; chaining neighbours is enough.
+        require_connected(
+            data.n_entities(),
+            data.rankings()
+                .flat_map(|ballot| ballot.windows(2).map(|pair| (pair[0], pair[1]))),
+            "i-lsr",
+        )?;
         let events = Events::from_rankings(data);
         self.solve(events, data.interner().clone(), None, opts)
     }
@@ -261,6 +268,11 @@ impl Ranker for ILsr {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_connected(
+            data.n_entities(),
+            data.rows().map(|(w, l, _)| (w, l)),
+            "i-lsr",
+        )?;
         let events = Events::from_pairwise(data);
         self.solve(events, data.interner().clone(), None, opts)
     }
@@ -274,6 +286,11 @@ impl Ranker for ILsr {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_connected(
+            data.n_entities(),
+            data.rows().map(|(w, l, _)| (w, l)),
+            "i-lsr",
+        )?;
         let n = data.n_entities();
         let mut pi = vec![1.0 / n as f64; n];
         for (name, s) in init.scores() {

@@ -34,7 +34,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::{ScoreLine, from_score_lines, max_relative_change, score_lines};
+use crate::algos::common::{
+    ScoreLine, from_score_lines, game_links, max_relative_change, require_connected, score_lines,
+};
 use crate::dataset::{GameOutcome, GamesDataset};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -340,6 +342,7 @@ impl Ranker for GeneralizedBt {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_connected(data.n_entities(), game_links(data), "generalized-bt")?;
         let pairs = self.aggregate(data)?;
         self.check_ford(&pairs, data.interner())?;
         let n = data.n_entities();
