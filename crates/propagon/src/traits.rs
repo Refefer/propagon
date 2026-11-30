@@ -59,6 +59,18 @@ pub trait RankModel: Sized {
     /// implementing type documents otherwise (Kemeny exposes rank positions).
     fn scores(&self) -> impl Iterator<Item = (&str, f64)>;
 
+    /// The subset of [`RankModel::scores`] that sits on the model's fitted
+    /// scale, i.e. values that mean the same thing from one refit to the next.
+    ///
+    /// Everything, for almost every model. Sectioned models (BT-MM,
+    /// Plackett-Luce) override it to drop the entities they set aside as
+    /// undefeated or winless, whose "score" is a win or loss count rather
+    /// than a strength. Anything that pools scores across fits — the
+    /// bootstrap's intervals — must read this, not `scores`.
+    fn comparable_scores(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.scores()
+    }
+
     /// Scores sorted descending, ties broken by name for determinism.
     fn sorted_scores(&self) -> Vec<(&str, f64)> {
         let mut v: Vec<_> = self.scores().collect();

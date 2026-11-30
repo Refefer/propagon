@@ -498,6 +498,19 @@ impl RankModel for BtmMmModel {
         })
     }
 
+    /// Only the [`SectionKind::Ranked`] strengths: undefeated and winless
+    /// entries carry game counts, not strengths.
+    fn comparable_scores(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.sections
+            .iter()
+            .filter(|sec| sec.kind == SectionKind::Ranked)
+            .flat_map(|sec| {
+                sec.entries
+                    .iter()
+                    .map(|&(id, s)| (self.names.resolve(id), s))
+            })
+    }
+
     fn save_jsonl<W: std::io::Write>(&self, w: W) -> Result<()> {
         let mut lines = Vec::new();
         for (g, sec) in self.sections.iter().enumerate() {
