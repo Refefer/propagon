@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
+use crate::mathx::cholesky_solve;
 use crate::state;
 use crate::traits::{FitOptions, RankModel, Ranker};
 
@@ -191,7 +192,13 @@ impl Ranker for CovariateBt {
         for it in 0..self.iterations {
             let (grad, mut a) = problem.newton_system(&theta, &scores);
             let mut delta = grad;
-            cholesky_solve(&mut a, &mut delta, p)?;
+            cholesky_solve(&mut a, &mut delta, p).map_err(|e| {
+                Error::Numeric(format!(
+                    "covariate-bt Newton system is not positive definite \
+                     (pivot {:e} at row {}); increase l2",
+                    e.pivot, e.row
+                ))
+            })?;
 
             // Backtracking: halve the step until the penalized objective
             // stops decreasing; ascent is guaranteed because A is SPD.
@@ -336,52 +343,6 @@ impl Problem<'_> {
 
         (grad, a)
     }
-}
-
-/// In-place Cholesky solve of `A·x = b` for a dense, row-major, symmetric
-/// positive-definite `A` (only the lower triangle is read): `A` is replaced
-/// by its factor `L`, `b` by the solution via the two triangular solves.
-fn cholesky_solve(a: &mut [f64], b: &mut [f64], n: usize) -> Result<()> {
-    for j in 0..n {
-        let mut pivot = a[j * n + j];
-        for k in 0..j {
-            pivot -= a[j * n + k] * a[j * n + k];
-        }
-        if !pivot.is_finite() || pivot <= 0.0 {
-            return Err(Error::Numeric(format!(
-                "covariate-bt Newton system is not positive definite \
-                 (pivot {pivot:e} at row {j}); increase l2"
-            )));
-        }
-        let ljj = pivot.sqrt();
-        a[j * n + j] = ljj;
-
-        for i in j + 1..n {
-            let mut v = a[i * n + j];
-            for k in 0..j {
-                v -= a[i * n + k] * a[j * n + k];
-            }
-            a[i * n + j] = v / ljj;
-        }
-    }
-
-    for i in 0..n {
-        let mut v = b[i];
-        for k in 0..i {
-            v -= a[i * n + k] * b[k];
-        }
-        b[i] = v / a[i * n + i];
-    }
-
-    for i in (0..n).rev() {
-        let mut v = b[i];
-        for k in i + 1..n {
-            v -= a[k * n + i] * b[k];
-        }
-        b[i] = v / a[i * n + i];
-    }
-
-    Ok(())
 }
 
 #[inline]

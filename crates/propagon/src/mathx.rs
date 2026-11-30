@@ -1,5 +1,5 @@
-//! Small numerical helpers: standard-normal density/CDF/quantile and
-//! empirical quantiles.
+//! Small numerical helpers: standard-normal density/CDF/quantile, empirical
+//! quantiles, a bracketed root finder and a dense Cholesky solve.
 //!
 //! Self-contained approximations instead of a stats dependency — keeps the
 //! core lean and WASM-clean. Accuracy is far beyond what the stochastic
@@ -154,6 +154,67 @@ pub(crate) fn bracketed_root(
         }
     }
     Some(0.5 * (a + b))
+}
+
+/// Where a Cholesky factorization broke down: the matrix handed to
+/// [`cholesky_solve`] was not positive definite at `row`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NotPositiveDefinite {
+    /// Row whose pivot was non-positive or non-finite.
+    pub(crate) row: usize,
+    /// The offending pivot value.
+    pub(crate) pivot: f64,
+}
+
+/// In-place Cholesky solve of `A·x = b` for a dense, row-major, symmetric
+/// positive-definite `A` (only the lower triangle is read): `A` is replaced
+/// by its factor `L`, `b` by the solution via the two triangular solves.
+///
+/// Returns the failing row and pivot when `A` is not positive definite, so
+/// each caller can phrase the remedy for its own model.
+pub(crate) fn cholesky_solve(
+    a: &mut [f64],
+    b: &mut [f64],
+    n: usize,
+) -> std::result::Result<(), NotPositiveDefinite> {
+    for j in 0..n {
+        let mut pivot = a[j * n + j];
+        for k in 0..j {
+            pivot -= a[j * n + k] * a[j * n + k];
+        }
+
+        if !pivot.is_finite() || pivot <= 0.0 {
+            return Err(NotPositiveDefinite { row: j, pivot });
+        }
+        let ljj = pivot.sqrt();
+        a[j * n + j] = ljj;
+
+        for i in j + 1..n {
+            let mut v = a[i * n + j];
+            for k in 0..j {
+                v -= a[i * n + k] * a[j * n + k];
+            }
+            a[i * n + j] = v / ljj;
+        }
+    }
+
+    for i in 0..n {
+        let mut v = b[i];
+        for k in 0..i {
+            v -= a[i * n + k] * b[k];
+        }
+        b[i] = v / a[i * n + i];
+    }
+
+    for i in (0..n).rev() {
+        let mut v = b[i];
+        for k in i + 1..n {
+            v -= a[k * n + i] * b[k];
+        }
+        b[i] = v / a[i * n + i];
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
