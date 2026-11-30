@@ -186,3 +186,18 @@ def test_offense_defense_without_total_support_is_an_error():
         d.push(scorer, opponent, float(points))
     with pytest.raises(pg.NumericError, match="total support"):
         pg.OffenseDefense().fit(d)
+
+
+def test_blade_chest_weights_are_multiplicities_not_step_sizes():
+    # Aggregated counts used to scale the SGD step: at 1000x the scores
+    # overflowed to NaN and came back as a successful fit.
+    def fit(scale):
+        d = pg.PairwiseDataset()
+        for w, l, x in [("a", "b", 8), ("b", "a", 2), ("b", "c", 8), ("c", "b", 2), ("a", "c", 9), ("c", "a", 1)]:
+            d.push(w, l, x * scale)
+        return pg.BladeChest().fit(d).scores()
+
+    base, heavy = fit(1.0), fit(1000.0)
+    assert all(math.isfinite(v) for v in heavy.values())
+    assert heavy == pytest.approx(base, abs=1e-6)
+    assert heavy["a"] > heavy["b"] > heavy["c"]

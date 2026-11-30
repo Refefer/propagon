@@ -22,9 +22,13 @@
 //! determinism. Periods are ignored (batch fitter); `epochs = 0` legally
 //! returns the initialization (γ = 0, seeded random vectors).
 //!
-//! Gotcha: L2 shrinkage `(1 − lr·l2)` applies to the four touched vectors at
-//! every row visit — γ is never regularized — so heavily-compared entities
-//! are shrunk more often, exactly like the reference SGD formulation.
+//! Gotchas: L2 shrinkage `(1 − lr·l2·u)` applies to the four touched vectors
+//! at every row visit — γ is never regularized — so heavily-compared entities
+//! are shrunk more often, exactly like the reference SGD formulation. Row
+//! weights are relative (`u = x / x_max`): multiplying every weight by a
+//! constant changes nothing, and a dataset of aggregated counts learns at the
+//! pace of its heaviest row, so strongly skewed counts may need more epochs
+//! than the same games pushed one row each.
 
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
@@ -218,8 +222,9 @@ impl Ranker for BladeChest {
     type Model = BladeChestModel;
 
     /// Maximizes the log-likelihood by sequential SGD. Per observed row
-    /// `(winner w, loser l, weight x)`, with `δ = x·(1 − σ(m(w, l)))` and
-    /// frozen pre-row copies of the four touched vectors:
+    /// `(winner w, loser l, weight x)`, with `u = x / x_max` the row's weight
+    /// relative to the heaviest row, `δ = u·(1 − σ(m(w, l)))` and frozen
+    /// pre-row copies of the four touched vectors:
     ///
     /// ```text
     /// γ_w += lr·δ        γ_l −= lr·δ
@@ -229,7 +234,9 @@ impl Ranker for BladeChest {
     ///        b_w −= lr·δ·2(b_w − c_l)    c_l += lr·δ·2(b_w − c_l)
     /// ```
     ///
-    /// then the four vectors (never γ) shrink by `(1 − lr·l2)`.
+    /// then the four vectors (never γ) shrink by `(1 − lr·l2·u)`. Non-finite
+    /// parameters at the end (an `lr` too large for the data) are a numeric
+    /// error rather than a model.
     fn fit_opts(&self, data: &PairwiseDataset, opts: &FitOptions<'_>) -> Result<BladeChestModel> {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
@@ -273,6 +280,19 @@ impl Ranker for BladeChest {
             .collect();
         let mut order: Vec<usize> = (0..rows.len()).collect();
 
+        // Weights are multiplicities, not step sizes: taken raw, a row
+        // standing for 1000 games would move its entities 1000·lr at once
+        // and the fit saturates or overflows. Scaling by the heaviest row
+        // keeps every step within lr and leaves the objective's maximizer
+        // (and unit-weight data) unchanged.
+        let heaviest = rows.iter().map(|r| r.2).fold(0.0f64, f64::max);
+        if !heaviest.is_finite() || heaviest <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "blade-chest needs finite row weights with at least one positive, \
+                 heaviest is {heaviest}"
+            )));
+        }
+
         // Frozen pre-row copies of the four touched vectors.
         let mut bw = vec![0.0; dims];
         let mut cw = vec![0.0; dims];
@@ -293,7 +313,8 @@ impl Ranker for BladeChest {
                 cl.copy_from_slice(&chest[l * dims..(l + 1) * dims]);
 
                 let m = matchup_score(self.variant, &bw, &cw, &bl, &cl, gamma[w], gamma[l]);
-                let delta = x * (1.0 - sigmoid(m));
+                let share = x / heaviest;
+                let delta = share * (1.0 - sigmoid(m));
                 let step = self.lr * delta;
                 gamma[w] += step;
                 gamma[l] -= step;
@@ -319,7 +340,7 @@ impl Ranker for BladeChest {
                     }
                 }
 
-                let shrink = 1.0 - self.lr * self.l2;
+                let shrink = 1.0 - self.lr * self.l2 * share;
                 for d in 0..dims {
                     blade[w * dims + d] *= shrink;
                     chest[w * dims + d] *= shrink;
@@ -330,6 +351,18 @@ impl Ranker for BladeChest {
             progress.update(epoch as u64 + 1);
         }
         progress.finish();
+
+        if gamma
+            .iter()
+            .chain(&blade)
+            .chain(&chest)
+            .any(|v| !v.is_finite())
+        {
+            return Err(Error::Numeric(format!(
+                "blade-chest diverged to non-finite parameters; lower lr (currently {})",
+                self.lr
+            )));
+        }
 
         Ok(BladeChestModel {
             params: *self,
@@ -399,6 +432,35 @@ mod tests {
     #[test]
     fn dist_variant_recovers_rps() {
         assert_recovers_cycle(BladeChestVariant::Dist);
+    }
+
+    /// Aggregated counts of any size fit the same model: weights are relative,
+    /// so scaling every count leaves the trajectory alone instead of scaling
+    /// the step until γ saturates or overflows.
+    #[test]
+    fn aggregated_counts_do_not_scale_the_step() {
+        for variant in [BladeChestVariant::Inner, BladeChestVariant::Dist] {
+            let fit = |scale: f32| {
+                let mut d = PairwiseDataset::new();
+                d.push("a", "b", 8.0 * scale);
+                d.push("b", "a", 2.0 * scale);
+                d.push("b", "c", 8.0 * scale);
+                d.push("c", "b", 2.0 * scale);
+                d.push("a", "c", 9.0 * scale);
+                d.push("c", "a", 1.0 * scale);
+                BladeChest {
+                    variant,
+                    ..BladeChest::default()
+                }
+                .fit(&d)
+                .unwrap()
+            };
+            let base = fit(1.0);
+            let heavy = fit(1000.0);
+            let p = heavy.matchup("a", "b").unwrap();
+            assert!((0.6..0.95).contains(&p), "{variant:?}: P(a≻b) = {p}");
+            assert!((p - base.matchup("a", "b").unwrap()).abs() < 1e-6);
+        }
     }
 
     #[test]
