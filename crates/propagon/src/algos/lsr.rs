@@ -129,7 +129,7 @@ impl Lsr {
         // One independent seeded walk per start node (v1 semantics), counted
         // locally and summed — deterministic for a fixed seed.
         let counts = parallel::par_map_indexed(n, |start| {
-            let mut rng = Xoshiro256PlusPlus::seed_from_u64(self.seed + start as u64);
+            let mut rng = Xoshiro256PlusPlus::seed_from_u64(self.seed.wrapping_add(start as u64));
             let mut local = vec![0u64; n];
             let mut cur = start;
             for _ in 0..self.steps {
@@ -312,6 +312,19 @@ mod tests {
     use super::*;
 
     /// v1 `test_creating_tournament_graph`: 3-cycle chain structure.
+    #[test]
+    fn extreme_seed_does_not_overflow() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 2.0);
+        d.push("b", "a", 1.0);
+        let algo = Lsr {
+            estimator: Estimator::MonteCarlo,
+            seed: u64::MAX,
+            ..Default::default()
+        };
+        assert!(algo.fit(&d).is_ok());
+    }
+
     #[test]
     fn chain_construction_matches_v1() {
         let mut d = PairwiseDataset::new();
