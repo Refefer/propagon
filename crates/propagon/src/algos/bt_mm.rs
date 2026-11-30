@@ -93,7 +93,8 @@ impl BradleyTerryMM {
         }
         require_positive_weights(data, "btm-mm")?;
         let progress = opts.progress;
-        let (mut rows, undef, winless) = self.prepare(data);
+        let (mut rows, undef, mut winless) = self.prepare(data);
+        let stranded = strand_orphans(data, &rows, &undef, &mut winless);
 
         let mut components = connected_components(&rows, data.n_entities());
         log::debug!(
@@ -136,6 +137,15 @@ impl BradleyTerryMM {
                 kind: SectionKind::Ranked,
                 entries,
             });
+        }
+
+        // An entity with wins and losses whose every opponent was stripped
+        // is a component of one: alone on its scale, strength 1.
+        if self.min_graph_size <= 1 {
+            sections.extend(stranded.into_iter().map(|id| Section {
+                kind: SectionKind::Ranked,
+                entries: vec![(id, 1.0)],
+            }));
         }
 
         // v1's two trailing sections: undefeated (by win count, descending)
@@ -207,6 +217,47 @@ fn add_fake_games(rows: &mut Vec<Row>, weight: f64) {
     }
     log::debug!("btm-mm: created {} fake games", fake.len());
     rows.extend(fake);
+}
+
+/// Accounts for entities that stripping left with no rows at all, so none
+/// silently disappears from the model.
+///
+/// Removing an undefeated entity removes its games, and an opponent whose
+/// only games were those is then in no row and no strip list. One that never
+/// won is winless in the plain sense and is added to `winless` with its loss
+/// count. One with both wins and losses (possible only when winless entities
+/// are stripped too) is returned, in id order, for the caller to emit as a
+/// single-entity ranked group.
+fn strand_orphans(
+    data: &PairwiseDataset,
+    rows: &[Row],
+    undef: &HashMap<u32, usize>,
+    winless: &mut HashMap<u32, usize>,
+) -> Vec<u32> {
+    let original: Vec<Row> = data.rows().map(|(w, l, x)| (w, l, f64::from(x))).collect();
+    let (wins, losses) = tally(&original);
+    let (kept_wins, kept_losses) = tally(rows);
+    let mut stranded = Vec::new();
+
+    for id in 0..data.n_entities() as u32 {
+        let placed = kept_wins.contains_key(&id)
+            || kept_losses.contains_key(&id)
+            || undef.contains_key(&id)
+            || winless.contains_key(&id);
+        if placed {
+            continue;
+        }
+
+        match (wins.get(&id), losses.get(&id)) {
+            (None, Some(&(count, _))) => {
+                winless.insert(id, count);
+            }
+            (Some(_), Some(_)) => stranded.push(id),
+            // Never compared, or undefeated (which stripping always lists).
+            (None, None) | (Some(_), None) => {}
+        }
+    }
+    stranded
 }
 
 /// Iteratively strips undefeated entities (and, with `losers_too`, winless
@@ -596,6 +647,51 @@ mod tests {
 
     /// An empty Undefeated section writes no lines; loading must still put
     /// it before Winless, as `sections()` documents.
+    /// `x` only ever lost to the undefeated `a`; stripping `a` takes every
+    /// one of its games with it. It must still be reported, as winless.
+    #[test]
+    fn entity_orphaned_by_stripping_is_reported_winless() {
+        let mut d = chain();
+        d.push("top", "a", 1.0);
+        d.push("top", "x", 1.0);
+        let m = BradleyTerryMM::default().fit(&d).unwrap();
+
+        let winless = &m.sections()[m.sections().len() - 1];
+        let names: Vec<&str> = winless
+            .entries
+            .iter()
+            .filter_map(|&(id, _)| m.name(id))
+            .collect();
+        assert_eq!(names, vec!["x"]);
+        assert_eq!(winless.entries[0].1, -1.0);
+        assert_eq!(m.scores().count(), d.n_entities());
+    }
+
+    /// With winless entities stripped too, `mid` (beat `low`, lost to
+    /// `top`) loses both its games yet is neither: it stays as a ranked
+    /// group of one.
+    #[test]
+    fn mixed_record_orphan_is_a_group_of_one() {
+        let mut d = chain();
+        d.push("top", "mid", 1.0);
+        d.push("mid", "low", 1.0);
+        let m = BradleyTerryMM {
+            remove_total_losers: true,
+            ..Default::default()
+        }
+        .fit(&d)
+        .unwrap();
+
+        let alone = m
+            .sections()
+            .iter()
+            .find(|s| s.entries.iter().any(|&(id, _)| m.name(id) == Some("mid")))
+            .unwrap();
+        assert_eq!(alone.kind, SectionKind::Ranked);
+        assert_eq!(alone.entries.len(), 1);
+        assert_eq!(m.scores().count(), d.n_entities());
+    }
+
     #[test]
     fn load_restores_the_section_layout() {
         let mut d = chain();

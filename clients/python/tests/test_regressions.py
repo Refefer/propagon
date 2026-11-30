@@ -247,3 +247,32 @@ def test_footrule_puts_a_unanimous_loser_last_on_partial_ballots():
     for top in ["a", "b", "c", "d"]:
         r.push_ranking([top, "z"])
     assert pg.Footrule().fit(r).sorted_scores()[-1][0] == "z"
+
+
+def test_birank_alpha_and_beta_change_the_fit():
+    def fit(**kw):
+        g = pg.GraphDataset()
+        for u, i, w in [("u1", "A", 3.0), ("u1", "B", 1.0), ("u2", "B", 1.0), ("u3", "A", 2.0)]:
+            g.push(u, i, w)
+        return pg.BiRank(iterations=200, **kw).fit(g).scores()
+
+    assert fit(alpha=0.85, beta=0.85) != fit()
+    assert fit(alpha=0.85, beta=0.85, seed=1) == pytest.approx(fit(alpha=0.85, beta=0.85), abs=1e-9)
+    with pytest.raises(pg.InvalidInputError):
+        fit(alpha=1.5)
+
+
+def test_bt_mm_keeps_an_entity_orphaned_by_stripping():
+    d = pg.PairwiseDataset()
+    for w, l in [("a", "b"), ("b", "a"), ("top", "a"), ("top", "x")]:
+        d.push(w, l, 1.0)
+    assert set(pg.BradleyTerryMM().fit(d).scores()) == {"a", "b", "top", "x"}
+
+
+def test_rank_centrality_errors_when_it_stops_at_the_cap():
+    d = pg.PairwiseDataset()
+    for i in range(59):
+        d.push(f"e{i:02}", f"e{i + 1:02}", 2.0)
+        d.push(f"e{i + 1:02}", f"e{i:02}", 1.0)
+    with pytest.raises(pg.NumericError, match="raise iterations"):
+        pg.RankCentrality().fit(d)

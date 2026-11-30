@@ -1,9 +1,22 @@
 //! BiRank (`docs/algorithms.md` §4.7, He et al. 2017).
 //!
 //! Co-ranks the two sides of a bipartite endorsement graph (users ↔ items)
-//! by alternating degree-normalized propagation. The two sides have separate
-//! identity spaces (v1 semantics): the same string appearing as both a `src`
-//! and a `dst` is two different entities.
+//! by alternating degree-normalized propagation, each side smoothed toward
+//! a query vector:
+//!
+//! ```text
+//! p ← α · Sᵀu + (1 − α) · p⁰        u ← β · S p + (1 − β) · u⁰
+//! ```
+//!
+//! with `S = D_u^{-½} W D_p^{-½}`. No query vectors are configurable here,
+//! so `p⁰` and `u⁰` are the paper's uninformed choice, uniform over each
+//! side (`1/|P|`, `1/|U|`). The two sides have separate identity spaces (v1
+//! semantics): the same string appearing as both a `src` and a `dst` is two
+//! different entities.
+//!
+//! Gotcha: the defaults `alpha = beta = 1` are pure propagation, which
+//! ignores the query vectors and whose scale depends on the random start;
+//! the paper's experiments use 0.85.
 
 use rand::Rng;
 use rand::SeedableRng;
@@ -16,16 +29,19 @@ use crate::interner::Interner;
 use crate::state;
 use crate::traits::{FitOptions, RankModel, Ranker};
 
-/// BiRank parameters. `alpha` scales the `dst`-side update and `beta` the
-/// `src`-side update (v1 wiring); with no priors configured both default to
-/// pure propagation.
+/// BiRank parameters. `alpha` weighs propagation against the uniform query
+/// vector on the `dst` side and `beta` does the same on the `src` side; both
+/// must lie in `[0, 1]`, and at `1` (the default) the update is pure
+/// propagation.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BiRank {
     /// Number of alternating propagation sweeps.
     pub iterations: usize,
-    /// Scales the `dst`-side (item) update (v1 wiring).
+    /// Propagation weight of the `dst`-side (item) update; `1 − alpha` goes
+    /// to the uniform query vector.
     pub alpha: f64,
-    /// Scales the `src`-side (user) update (v1 wiring).
+    /// Propagation weight of the `src`-side (user) update; `1 − beta` goes
+    /// to the uniform query vector.
     pub beta: f64,
     /// Seeds the random initialization.
     pub seed: u64,
@@ -141,6 +157,14 @@ impl Ranker for BiRank {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+
+        for (name, value) in [("alpha", self.alpha), ("beta", self.beta)] {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(Error::InvalidInput(format!(
+                    "birank {name} must lie in [0, 1], got {value}"
+                )));
+            }
+        }
         let progress = opts.progress;
         let view = data.view();
 
@@ -187,14 +211,16 @@ impl Ranker for BiRank {
                      scale: f64|
          -> f64 {
             let mut err = 0.0;
+            let uniform = 1.0 / left.len() as f64;
+
             for (i, value) in left.iter_mut().enumerate() {
                 let mut s = 0.0;
                 for &(j, w) in &edges[i] {
                     s += w * right[j as usize] / (d_l[i] * d_r[j as usize]);
                 }
-                // No priors configured: the prior term defaults to s itself
-                // (v1's `l_0.get(i).unwrap_or(&s)`).
-                let next = scale * s + (1.0 - scale) * s;
+                // Uniform query vector over this side: the paper's choice
+                // when no prior knowledge is supplied.
+                let next = scale * s + (1.0 - scale) * uniform;
                 err += (*value - next).abs();
                 *value = next;
             }
@@ -246,6 +272,46 @@ mod tests {
         g.push("user2", "B", 1.0);
         g.push("user3", "A", 2.0);
         g
+    }
+
+    /// `alpha`/`beta` below 1 mix in the uniform query vector, so they
+    /// change the fit; outside [0, 1] they are rejected.
+    #[test]
+    fn smoothing_parameters_take_effect() {
+        let pure = BiRank::default().fit(&graph()).unwrap();
+        let smoothed = BiRank {
+            alpha: 0.85,
+            beta: 0.85,
+            iterations: 200,
+            ..Default::default()
+        }
+        .fit(&graph())
+        .unwrap();
+        let a: Vec<f64> = pure.dst_scores().map(|(_, s)| s).collect();
+        let b: Vec<f64> = smoothed.dst_scores().map(|(_, s)| s).collect();
+        assert!(a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 1e-6));
+
+        // With smoothing the iteration contracts, so the fit no longer
+        // depends on the random start.
+        let reseeded = BiRank {
+            alpha: 0.85,
+            beta: 0.85,
+            iterations: 200,
+            seed: 1,
+        }
+        .fit(&graph())
+        .unwrap();
+        for ((_, x), (_, y)) in smoothed.scores().zip(reseeded.scores()) {
+            assert!((x - y).abs() < 1e-9, "{x} vs {y}");
+        }
+
+        for bad in [1.5, -0.1, f64::NAN] {
+            let algo = BiRank {
+                alpha: bad,
+                ..Default::default()
+            };
+            assert!(matches!(algo.fit(&graph()), Err(Error::InvalidInput(_))));
+        }
     }
 
     #[test]

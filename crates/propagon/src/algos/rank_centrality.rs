@@ -8,9 +8,9 @@
 //!
 //! Gotcha: the walk mixes slowly on long, thin comparison graphs (a chain of
 //! `n` entities needs on the order of `n²` sweeps), and the tail of the
-//! distribution settles last. Hitting the sweep cap logs a warning and
-//! returns the last iterate, whose strength ratios are then compressed
-//! toward 1.
+//! distribution settles last. Hitting the sweep cap is a numeric error: the
+//! iterate there has its strength ratios compressed toward 1 by an amount
+//! that depends on the cap.
 
 use std::collections::HashMap;
 
@@ -112,7 +112,7 @@ impl Ranker for RankCentrality {
         }
 
         // Power iteration with implicit self-loops (rows already sum ≤ 1).
-        let scores = parallel::run_scoped(opts, || {
+        let (converged, scores) = parallel::run_scoped(opts, || {
             let progress = opts.progress;
             progress.start("rank-centrality sweeps", Some(self.iterations as u64));
             let mut pi = vec![1.0 / n as f64; n];
@@ -138,17 +138,18 @@ impl Ranker for RankCentrality {
             }
             progress.finish();
 
-            if !converged {
-                log::warn!(
-                    "rank-centrality stopped at the {}-sweep cap before the walk \
-                     settled to tolerance {:e}; scores of weak entities are still \
-                     moving, raise iterations",
-                    self.iterations,
-                    self.tolerance
-                );
-            }
-            pi
+            (converged, pi)
         });
+
+        // The iterate at the cap has its strength ratios compressed toward
+        // 1 by an amount that depends on the cap, so it is not a fit.
+        if !converged {
+            return Err(Error::Numeric(format!(
+                "rank-centrality did not settle to tolerance {:e} in {} sweeps; \
+                 the walk mixes slowly on long, thin comparison graphs — raise iterations",
+                self.tolerance, self.iterations
+            )));
+        }
 
         Ok(RankCentralityModel {
             params: *self,
