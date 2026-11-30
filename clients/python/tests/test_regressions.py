@@ -205,3 +205,37 @@ def test_blade_chest_weights_are_multiplicities_not_step_sizes():
 
 def test_fractional_kelly_accepts_its_documented_keyword():
     assert pg.fractional_kelly(0.6, 1.0, lambda_=0.5) == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan")])
+def test_count_fitters_reject_unusable_weights(bad):
+    d = pg.PairwiseDataset()
+    d.push("a", "b", 1.0)
+    d.push("b", "a", 1.0)
+    d.push("c", "a", bad)
+    for algo in (pg.BradleyTerryMM(), pg.Lsr(), pg.RandomWalker(), pg.Colley()):
+        with pytest.raises(pg.InvalidInputError):
+            algo.fit(d)
+
+
+def test_non_finite_reward_is_rejected():
+    d = pg.RewardsDataset()
+    d.push("x", 1.0)
+    d.push("y", float("nan"))
+    with pytest.raises(pg.InvalidInputError):
+        pg.Bandit().fit(d)
+
+
+def test_ranking_with_a_repeated_item_is_rejected():
+    r = pg.RankingsDataset()
+    with pytest.raises(pg.InvalidInputError):
+        r.push_ranking(["a", "b", "a"])
+    assert r.n_entities() == 0
+
+
+def test_pagerank_damping_is_validated():
+    g = pg.GraphDataset()
+    g.push("a", "b", 1.0)
+    g.push("b", "a", 1.0)
+    with pytest.raises(pg.InvalidInputError):
+        pg.PageRank(damping=1.5).fit(g)

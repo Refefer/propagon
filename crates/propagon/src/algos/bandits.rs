@@ -511,6 +511,13 @@ impl OnlineRanker for Bandit {
 
         for (arm, reward) in data.rows() {
             let r = f64::from(reward);
+            if !r.is_finite() {
+                return Err(Error::InvalidInput(format!(
+                    "bandit rewards must be finite, got {r} for arm {:?}",
+                    data.interner().resolve(arm)
+                )));
+            }
+
             if bounded && !(0.0..=1.0).contains(&r) {
                 return Err(Error::InvalidInput(format!(
                     "this policy requires rewards in [0,1], got {r}"

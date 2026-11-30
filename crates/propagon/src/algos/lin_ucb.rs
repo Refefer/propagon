@@ -375,6 +375,19 @@ impl OnlineRanker for LinUcb {
             )));
         }
 
+        // Checked for the whole batch before any row is folded in: one NaN
+        // in the ridge statistics makes every later score NaN, and a batch
+        // rejected halfway would leave the earlier rows applied.
+        for (arm, reward, x) in data.rows() {
+            if !reward.is_finite() || x.iter().any(|v| !v.is_finite()) {
+                return Err(Error::InvalidInput(format!(
+                    "lin-ucb rewards and contexts must be finite; arm {:?} has a \
+                     non-finite reward or feature",
+                    data.interner().resolve(arm)
+                )));
+            }
+        }
+
         for (arm, reward, x) in data.rows() {
             model.ensure_dim(x.len())?;
             let name = data.interner().resolve(arm);

@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::{impl_simple_score_model, require_connected};
+use crate::algos::common::{impl_simple_score_model, reject_self_pairs, require_connected};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -57,6 +57,7 @@ impl Ranker for Massey {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        reject_self_pairs(data, "massey")?;
         require_connected(
             data.n_entities(),
             data.rows().map(|(w, l, _)| (w, l)),
@@ -69,7 +70,7 @@ impl Ranker for Massey {
 
         for (w, l, x) in data.rows() {
             let margin = f64::from(x);
-            if margin < 0.0 {
+            if margin < 0.0 || margin.is_nan() {
                 return Err(Error::InvalidInput(format!(
                     "massey needs non-negative margins as row weights; got {margin} for {} vs {}",
                     data.interner().resolve(w),

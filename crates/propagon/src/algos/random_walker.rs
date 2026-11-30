@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, require_positive_weights};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -71,6 +71,7 @@ impl Ranker for RandomWalker {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_positive_weights(data, "random-walker")?;
         if !(self.p > 0.5 && self.p < 1.0) {
             return Err(Error::InvalidInput(format!(
                 "random-walker bias p must lie strictly in (0.5, 1), got {}",

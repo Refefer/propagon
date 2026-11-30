@@ -20,7 +20,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::{ScoreLine, from_score_lines, require_connected, score_lines};
+use crate::algos::common::{
+    ScoreLine, from_score_lines, reject_self_pairs, require_connected, score_lines,
+};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -136,6 +138,7 @@ impl Ranker for HodgeRank {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        reject_self_pairs(data, "hodge-rank")?;
         require_connected(
             data.n_entities(),
             data.rows().map(|(w, l, _)| (w, l)),

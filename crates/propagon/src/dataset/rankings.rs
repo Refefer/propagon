@@ -32,7 +32,10 @@ impl RankingsDataset {
     }
 
     /// Appends one ranking (best first). Rankings with fewer than two items
-    /// carry no preference information and are rejected.
+    /// carry no preference information and are rejected, as is a ranking
+    /// that lists the same item twice: it would place the item above itself
+    /// and feed self-comparisons to every fitter downstream. Nothing is
+    /// interned from a rejected ranking.
     pub fn push_ranking<'a, I>(&mut self, ranking: I) -> Result<()>
     where
         I: IntoIterator<Item = &'a str>,
@@ -43,6 +46,16 @@ impl RankingsDataset {
                 "a ranking needs at least two items".into(),
             ));
         }
+
+        let mut seen: Vec<&str> = names.clone();
+        seen.sort_unstable();
+        if let Some(pair) = seen.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(Error::InvalidInput(format!(
+                "a ranking lists {:?} more than once",
+                pair[0]
+            )));
+        }
+
         for name in names {
             let id = self.interner.intern(name);
             self.items.push(id);
@@ -122,6 +135,17 @@ impl RankingsDataset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_item_is_rejected_without_interning() {
+        let mut r = RankingsDataset::new();
+        assert!(matches!(
+            r.push_ranking(["a", "b", "a"]),
+            Err(Error::InvalidInput(_))
+        ));
+        assert_eq!(r.interner().len(), 0);
+        assert!(r.push_ranking(["a", "b"]).is_ok());
+    }
 
     #[test]
     fn csr_packing() {
