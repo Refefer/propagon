@@ -504,6 +504,11 @@ impl OnlineRanker for Bandit {
             )));
         }
 
+        // Fold into a staged copy and commit only on success: a row that
+        // fails mid-batch must not leave the earlier rows applied, or a
+        // retry of the corrected batch would count them twice.
+        let mut staged = model.clone();
+
         for (arm, reward) in data.rows() {
             let r = f64::from(reward);
             if bounded && !(0.0..=1.0).contains(&r) {
@@ -512,22 +517,24 @@ impl OnlineRanker for Bandit {
                 )));
             }
             let name = data.interner().resolve(arm);
-            let idx = model.intern_arm(name);
+            let idx = staged.intern_arm(name);
 
             // EXP3 replays the log through the policy: importance-weight by
             // the probability the *current* mix assigns the played arm.
             // (Offline approximation: assumes the log's arms were drawn from
             // this policy — see the module docs.)
             if let BanditPolicy::Exp3 { gamma } = self.policy {
-                let k = model.n_arms() as f64;
-                let p = model.exp3_probs(gamma)[idx];
-                model.g[idx] += gamma * (r / p) / k;
+                let k = staged.n_arms() as f64;
+                let p = staged.exp3_probs(gamma)[idx];
+                staged.g[idx] += gamma * (r / p) / k;
             }
 
-            model.n[idx] += 1;
-            model.sum[idx] += r;
-            model.sum_sq[idx] += r * r;
+            staged.n[idx] += 1;
+            staged.sum[idx] += r;
+            staged.sum_sq[idx] += r * r;
         }
+
+        *model = staged;
         Ok(())
     }
 }
@@ -802,5 +809,32 @@ mod new_policy_tests {
 
         // Same state, same draw counter → identical selection.
         assert_eq!(m.select().unwrap(), loaded.select().unwrap());
+    }
+
+    /// A batch that fails part-way leaves the model exactly as it was, so
+    /// retrying the corrected batch does not double-count the early rows.
+    #[test]
+    fn failed_update_leaves_the_model_untouched() {
+        let b = Bandit {
+            policy: BanditPolicy::ThompsonBeta {
+                prior_alpha: 1.0,
+                prior_beta: 1.0,
+            },
+            seed: 7,
+        };
+        let mut m = b.init();
+        b.update(&mut m, &rewards(&[("A", 1.0)])).unwrap();
+        let mut before = Vec::new();
+        m.save_jsonl(&mut before).unwrap();
+
+        let bad = rewards(&[("A", 1.0), ("B", 0.5), ("A", 7.0)]);
+        assert!(matches!(
+            b.update(&mut m, &bad),
+            Err(Error::InvalidInput(_))
+        ));
+
+        let mut after = Vec::new();
+        m.save_jsonl(&mut after).unwrap();
+        assert_eq!(before, after);
     }
 }

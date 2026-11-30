@@ -525,18 +525,25 @@ impl OnlineRanker for DuelingBandit {
         data: &PairwiseDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        // Fold into a staged copy and commit only on success: a row that
+        // fails mid-batch must not leave the earlier rows applied, or a
+        // retry of the corrected batch would count them twice.
+        let mut staged = model.clone();
+
         for (w, l, x) in data.rows() {
-            let wi = model.names.intern(data.interner().resolve(w));
-            let li = model.names.intern(data.interner().resolve(l));
+            let wi = staged.names.intern(data.interner().resolve(w));
+            let li = staged.names.intern(data.interner().resolve(l));
 
             if wi == li {
                 return Err(Error::InvalidInput(format!(
                     "self-duel row for {:?}",
-                    model.names.resolve(wi)
+                    staged.names.resolve(wi)
                 )));
             }
-            *model.wins.entry((wi, li)).or_default() += f64::from(x);
+            *staged.wins.entry((wi, li)).or_default() += f64::from(x);
         }
+
+        *model = staged;
         Ok(())
     }
 }
@@ -774,5 +781,27 @@ mod tests {
             algo.update(&mut m, &duels(&[("a", "a", 1.0)])),
             Err(Error::InvalidInput(_))
         ));
+    }
+
+    /// A batch that fails part-way leaves the model exactly as it was, so
+    /// retrying the corrected batch does not double-count the early rows.
+    #[test]
+    fn failed_update_leaves_the_model_untouched() {
+        let algo = DuelingBandit::default();
+        let mut m = algo.init();
+        algo.update(&mut m, &duels(&[("a", "b", 1.0), ("b", "c", 1.0)]))
+            .unwrap();
+        let mut before = Vec::new();
+        m.save_jsonl(&mut before).unwrap();
+
+        let bad = duels(&[("a", "c", 1.0), ("d", "a", 1.0), ("b", "b", 1.0)]);
+        assert!(matches!(
+            algo.update(&mut m, &bad),
+            Err(Error::InvalidInput(_))
+        ));
+
+        let mut after = Vec::new();
+        m.save_jsonl(&mut after).unwrap();
+        assert_eq!(before, after);
     }
 }
