@@ -28,8 +28,11 @@
 //! Gotchas: `scores()` reports the Nash-averaged skill `s`, not the
 //! distribution `p` ([`NashAveragingModel::distribution`]) — `p` is support
 //! information (a fully cyclic rock-paper-scissors game legitimately yields
-//! uniform `p` and all-zero `s`). The persisted `gap` is measured on the
-//! iterate average, while `p` is the final annealed iterate.
+//! uniform `p` and all-zero `s`). The fit stops on the iterate average's
+//! gap, but returns whichever of the average and the final annealed iterate
+//! has the smaller gap, and `gap` is measured on that returned `p`: the final
+//! iterate is sharper under dominance yet collapses to a point mass on
+//! cyclic games, where only the average is an equilibrium.
 
 use std::collections::HashMap;
 
@@ -93,7 +96,7 @@ pub struct NashAveragingModel {
     s: Vec<f64>,
     /// Maxent Nash distribution.
     p: Vec<f64>,
-    /// Duality gap achieved on the averaged iterate.
+    /// Duality gap of the returned distribution `p`: `max_i (Âp)_i`.
     gap: f64,
 }
 
@@ -105,7 +108,7 @@ impl NashAveragingModel {
         self.names.names().zip(self.p.iter().copied())
     }
 
-    /// Duality gap `max_i (Âx̄)_i` achieved by the fit; the equilibrium is
+    /// Duality gap `max_i (Âp)_i` of the returned distribution; the equilibrium is
     /// exact at 0, and any score is within `gap` of its value against a true
     /// equilibrium.
     pub fn gap(&self) -> f64 {
@@ -278,6 +281,7 @@ impl Ranker for NashAveraging {
         let mut x = vec![0.0; n];
         let mut ax = vec![0.0; n];
         let mut payoff_sum = vec![0.0; n];
+        let mut x_sum = vec![0.0; n];
 
         // The initial uniform point is iterate 1: with no observed payoff
         // asymmetry it is already exact (gap 0) and the loop never runs.
@@ -285,6 +289,7 @@ impl Ranker for NashAveraging {
         payoff.matvec(&x, &mut ax);
         let mut evals = 1usize;
         let mut gap = averaged_gap(&mut payoff_sum, &ax, evals);
+        accumulate(&mut x_sum, &x);
         progress.update(1);
 
         let eta = self.learning_rate;
@@ -303,21 +308,40 @@ impl Ranker for NashAveraging {
             payoff.matvec(&x, &mut ax);
             evals += 1;
             gap = averaged_gap(&mut payoff_sum, &ax, evals);
+            accumulate(&mut x_sum, &x);
             progress.update(evals as u64);
         }
         progress.finish();
 
-        // p is the final annealed iterate (the maxent-selected equilibrium);
-        // s scores everyone against it.
-        let mut s = vec![0.0; n];
-        payoff.matvec(&x, &mut s);
+        // Two candidates, each certified by its own duality gap; return the
+        // tighter one. The last annealed iterate is sharper when a strategy
+        // dominates, but on cyclic games it collapses onto whichever strategy
+        // currently leads the cycle and is no equilibrium at all — there the
+        // averaged iterate, whose payoff is (Âx̄) = Σ(Âx)/t, is the answer.
+        let last_gap = ax.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (p, s, gap) = if last_gap <= gap {
+            (x, ax, last_gap)
+        } else {
+            let t = evals as f64;
+            let p: Vec<f64> = x_sum.iter().map(|v| v / t).collect();
+            let s: Vec<f64> = payoff_sum.iter().map(|v| v / t).collect();
+            (p, s, gap)
+        };
+
         Ok(NashAveragingModel {
             params: *self,
             names: data.interner().clone(),
             s,
-            p: x,
+            p,
             gap,
         })
+    }
+}
+
+/// Adds one iterate into a running elementwise sum.
+fn accumulate(sum: &mut [f64], x: &[f64]) {
+    for (acc, &v) in sum.iter_mut().zip(x) {
+        *acc += v;
     }
 }
 
@@ -465,5 +489,28 @@ mod tests {
             ..NashAveraging::default()
         };
         assert!(bad_eta.fit(&rps()).is_err());
+    }
+
+    /// A lopsided cycle has a mixed equilibrium. The annealed last iterate
+    /// collapses to a point mass there, so the returned distribution must be
+    /// the one the reported gap actually certifies.
+    #[test]
+    fn lopsided_cycle_returns_a_mixed_equilibrium() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 1.0);
+        d.push("b", "c", 1.0);
+        d.push("c", "a", 1.0);
+        d.push("b", "a", 0.25);
+        d.push("c", "b", 0.5);
+
+        let m = NashAveraging::default().fit(&d).unwrap();
+        let p: std::collections::HashMap<_, _> = m.distribution().collect();
+        assert!(p.values().all(|&v| v > 0.05 && v < 0.9), "p = {p:?}");
+        assert!(m.gap() < 0.1, "gap {}", m.gap());
+
+        // Every skill is at most the gap: nobody beats the equilibrium.
+        for (name, s) in m.scores() {
+            assert!(s <= m.gap() + 1e-12, "{name}: {s} vs gap {}", m.gap());
+        }
     }
 }

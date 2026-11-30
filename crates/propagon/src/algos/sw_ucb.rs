@@ -137,6 +137,22 @@ impl SwUcbModel {
         }
     }
 
+    /// Recomputes every arm's windowed sum from the ring.
+    ///
+    /// `push_event` maintains the sums incrementally, and subtracting an
+    /// evicted reward does not exactly undo having added it: rounding (and
+    /// one very large reward) lingers in the running sum after the event has
+    /// left the window. Rebuilding from the ring — the persisted truth —
+    /// after each batch bounds that drift to one batch and keeps the scores
+    /// identical to what save → load reconstructs.
+    fn resync_sums(&mut self) {
+        self.sum.iter_mut().for_each(|s| *s = 0.0);
+
+        for &(arm, reward) in &self.ring {
+            self.sum[arm as usize] += f64::from(reward);
+        }
+    }
+
     /// The sliding-window UCB index: windowed mean plus
     /// `sqrt(exploration · ln(min(t, window)) / n_i)`. Arms with no events
     /// inside the window rank first at +∞ (the UCB1 convention). `ln(0)`
@@ -304,6 +320,7 @@ impl OnlineRanker for SlidingWindowUcb {
             let idx = model.intern_arm(name) as u32;
             model.push_event(idx, reward);
         }
+        model.resync_sums();
         Ok(())
     }
 }
@@ -428,5 +445,32 @@ mod tests {
         let empty = SlidingWindowUcb::default().init();
         assert!(matches!(empty.select(), Err(Error::InvalidInput(_))));
         assert!(matches!(empty.select_k(1), Err(Error::InvalidInput(_))));
+    }
+
+    /// A huge reward that has left the window must leave no residue: the
+    /// live model has to score exactly like its save → load reconstruction.
+    #[test]
+    fn evicted_rewards_leave_no_residue() {
+        let algo = SlidingWindowUcb {
+            window: 3,
+            exploration: 2.0,
+        };
+        let mut d = RewardsDataset::new();
+        d.push("a", 1e30);
+        for r in [0.1, 0.2, 0.3, 0.4] {
+            d.push("a", r);
+            d.push("b", r);
+        }
+        let mut m = algo.init();
+        algo.update(&mut m, &d).unwrap();
+
+        let mut buf = Vec::new();
+        m.save_jsonl(&mut buf).unwrap();
+        let reloaded = SwUcbModel::load_jsonl(buf.as_slice()).unwrap();
+
+        let live: Vec<(String, f64)> = m.scores().map(|(n, s)| (n.to_string(), s)).collect();
+        let cold: Vec<(String, f64)> = reloaded.scores().map(|(n, s)| (n.to_string(), s)).collect();
+        assert_eq!(live, cold);
+        assert!(live.iter().all(|(_, s)| s.abs() < 10.0), "{live:?}");
     }
 }
