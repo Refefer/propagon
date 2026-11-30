@@ -37,12 +37,13 @@ pub enum Estimator {
 }
 
 impl Estimator {
-    /// The canonical step budget per estimator (v1 defaults): 10 power
-    /// passes, or 1000 walk steps per node. The single source of truth for
-    /// "auto" step selection (the CLI defers here).
+    /// The canonical step budget per estimator: 20 power passes, or 1000
+    /// walk steps per node. The single source of truth for "auto" step
+    /// selection (the CLI defers here). The power budget is twice v1's 10:
+    /// each pass is a lazy half-step, so 20 of them mix about as far.
     pub fn default_steps(self) -> usize {
         match self {
-            Estimator::PowerMethod => 10,
+            Estimator::PowerMethod => 20,
             Estimator::MonteCarlo => 1000,
         }
     }
@@ -52,7 +53,7 @@ impl Estimator {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lsr {
     /// Power-method passes, or random-walk steps per node for Monte Carlo
-    /// (v1 defaults: 10 and 1000 respectively).
+    /// (defaults: 20 and 1000 respectively).
     pub steps: usize,
     /// Which stationary-distribution estimator to run.
     pub estimator: Estimator,
@@ -91,13 +92,18 @@ impl Lsr {
 
         progress.start("power iterations", Some(self.steps as u64));
         for pass in 0..self.steps {
-            // π' = πM, one independent accumulation per target node.
+            // π' = π(M + I)/2, one independent accumulation per target node.
+            // The lazy half-step keeps M's stationary distribution but makes
+            // the chain aperiodic: on a bipartite schedule (or any pure
+            // cycle) plain πM oscillates forever and the answer would depend
+            // on the parity of the step count.
             let frozen = &pi;
             let mut next = parallel::par_map_indexed(n, |j| {
-                chain.incoming[j]
+                let flowed = chain.incoming[j]
                     .iter()
                     .map(|&(i, p)| frozen[i as usize] * p)
-                    .sum::<f64>()
+                    .sum::<f64>();
+                0.5 * (frozen[j] + flowed)
             });
             // v1: add EPS per entry, then L1-normalize.
             let denom: f64 = next.iter().map(|v| v + EPS).sum();
@@ -423,5 +429,39 @@ mod tests {
         }
         .fit(&d);
         assert!(matches!(r, Err(Error::InvalidInput(_))));
+    }
+
+    /// A bipartite schedule (every game crosses two groups) makes the plain
+    /// chain periodic: the power method must still settle, so the answer
+    /// cannot depend on whether the step count is odd or even.
+    #[test]
+    fn bipartite_schedule_does_not_oscillate() {
+        let mut d = PairwiseDataset::new();
+        for (w, l, x) in [
+            ("a1", "b1", 3.0),
+            ("b1", "a1", 1.0),
+            ("a1", "b2", 2.0),
+            ("b2", "a1", 2.0),
+            ("a2", "b1", 1.0),
+            ("b1", "a2", 3.0),
+            ("a2", "b2", 1.0),
+            ("b2", "a2", 1.0),
+        ] {
+            d.push(w, l, x);
+        }
+
+        let fit = |steps| -> Vec<f64> {
+            let m = Lsr {
+                steps,
+                ..Default::default()
+            }
+            .fit(&d)
+            .unwrap();
+            m.scores().map(|(_, s)| s).collect()
+        };
+        let (odd, even) = (fit(301), fit(302));
+        for (a, b) in odd.iter().zip(&even) {
+            assert!((a - b).abs() < 1e-9, "odd {odd:?} vs even {even:?}");
+        }
     }
 }

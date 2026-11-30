@@ -25,7 +25,7 @@ def test_lsr_recovers_head_to_head_strength_ratio():
 
 
 @pytest.mark.parametrize(
-    ("estimator", "steps"), [("power-method", 10), ("monte-carlo", 1000)]
+    ("estimator", "steps"), [("power-method", 20), ("monte-carlo", 1000)]
 )
 def test_lsr_default_steps_follow_the_estimator(estimator, steps):
     d = pg.PairwiseDataset()
