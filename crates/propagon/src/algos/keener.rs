@@ -127,7 +127,11 @@ impl Ranker for Keener {
             rows[i as usize].push((j, a));
         }
 
-        // Power iteration: r' = A r, L1-normalized each step.
+        // Shifted power iteration: r' = (A + λ̂I) r, L1-normalized each step,
+        // with λ̂ = ‖A r‖₁ the running Perron-eigenvalue estimate (r sums to
+        // 1). A has a zero diagonal, so on a bipartite schedule it has −λ as
+        // an eigenvalue too and plain r' = A r oscillates forever; the shift
+        // keeps every eigenvector and leaves the Perron one strictly dominant.
         let mut r = vec![1.0 / n as f64; n];
         let mut next = vec![0.0; n];
 
@@ -142,7 +146,9 @@ impl Ranker for Keener {
                     "keener power iteration collapsed; is the schedule connected?".into(),
                 ));
             }
-            next.iter_mut().for_each(|v| *v /= total);
+            for (v, &prev) in next.iter_mut().zip(&r) {
+                *v = 0.5 * (*v / total + prev);
+            }
 
             let change: f64 = r.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
             std::mem::swap(&mut r, &mut next);
@@ -216,5 +222,30 @@ mod tests {
         let mut second = Vec::new();
         loaded.save_jsonl(&mut second).unwrap();
         assert_eq!(first, second);
+    }
+
+    /// Two teams are the smallest bipartite schedule: the unshifted
+    /// iteration flips between two vectors, so the rating depended on the
+    /// parity of the budget and a 30–10 result could read as a tie.
+    #[test]
+    fn bipartite_schedule_does_not_oscillate() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 30.0);
+        d.push("b", "a", 10.0);
+
+        let fit = |iterations| -> Vec<f64> {
+            let m = Keener {
+                iterations,
+                ..Default::default()
+            }
+            .fit(&d)
+            .unwrap();
+            m.scores().map(|(_, s)| s).collect()
+        };
+        let (odd, even) = (fit(501), fit(502));
+        for (a, b) in odd.iter().zip(&even) {
+            assert!((a - b).abs() < 1e-9, "odd {odd:?} vs even {even:?}");
+        }
+        assert!(even[0] > even[1] + 0.05, "a must outrate b: {even:?}");
     }
 }

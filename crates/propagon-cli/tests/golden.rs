@@ -184,14 +184,16 @@ fn lsr_half_log_degree() -> Result<HashMap<String, f64>, Box<dyn std::error::Err
 /// v1 discounted the stationary mass by sqrt(degree); v2 divides by the full
 /// degree (the correct jump-chain correction). The chain is unchanged, so the
 /// v1 golden maps onto v2 exactly: subtract the missing half log-degree and
-/// re-center.
+/// re-center. v2's power pass is also a lazy half-step, so it is run to
+/// convergence; v1's 20 plain passes were within tolerance of the same
+/// stationary distribution.
 #[test]
 fn lsr_matches_degree_corrected_golden() -> TestResult {
     let got = parse(&run(&[
         "tournament",
         "luce-spectral-ranking",
         "--steps",
-        "20",
+        "200",
     ])?)?;
     let want = golden("lsr.out")?;
     let half_log_degree = lsr_half_log_degree()?;

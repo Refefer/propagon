@@ -210,12 +210,16 @@ fn kemeny_insertion_matches_v1_golden() -> TestResult {
 fn lsr_power_method_matches_v1_golden() -> TestResult {
     let data = baseball()?;
     let model = Lsr {
-        steps: 20,
+        steps: 200,
         ..Default::default()
     }
     .fit(&data)?;
     let want = golden("lsr.out")?;
 
+    // v2's power pass is a lazy half-step (aperiodic on bipartite data), so
+    // it is run to convergence here; v1's 20 plain passes were within the
+    // tolerance of the same stationary distribution.
+    //
     // v1 discounted the stationary mass by sqrt(degree); v2 divides by the
     // full degree (the correct jump-chain correction). The chain itself is
     // unchanged, so v1's golden maps onto v2 exactly: subtract the missing
