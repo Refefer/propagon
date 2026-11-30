@@ -35,10 +35,10 @@ fn kelly_fraction(p: f64, b: f64) -> PyResult<f64> {
     propagon::algos::kelly_fraction(p, b).map_py()
 }
 
-/// `lambda * kelly_fraction(p, b)` — fractional Kelly (e.g. lambda=0.5 for half).
+/// `lambda_ * kelly_fraction(p, b)` — fractional Kelly (e.g. `lambda_=0.5` for half).
 #[pyfunction]
-fn fractional_kelly(p: f64, b: f64, lambda: f64) -> PyResult<f64> {
-    propagon::algos::fractional_kelly(p, b, lambda).map_py()
+fn fractional_kelly(p: f64, b: f64, lambda_: f64) -> PyResult<f64> {
+    propagon::algos::fractional_kelly(p, b, lambda_).map_py()
 }
 
 /// Growth-optimal stakes for several independent simultaneous bets, each given

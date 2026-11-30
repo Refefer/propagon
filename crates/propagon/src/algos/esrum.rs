@@ -179,11 +179,12 @@ impl EsRum {
         let weights = decay_weights(3);
         parallel::par_for_each_mut(out, |c_idx, candidate| {
             let comps = &graph[c_idx];
-            let seed = self.seed + (c_idx + it + 1) as u64;
+            let seed = self.seed.wrapping_add((c_idx + it + 1) as u64);
 
             let mut grads: Vec<(f64, [f64; 2])> = (0..20)
                 .map(|g_idx| {
-                    let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed + g_idx as u64);
+                    let mut rng =
+                        Xoshiro256PlusPlus::seed_from_u64(seed.wrapping_add(g_idx as u64));
                     let g = [
                         candidate[0] + normal.sample(&mut rng),
                         candidate[1] + normal.sample(&mut rng),
@@ -272,7 +273,7 @@ impl Ranker for EsRum {
                     let frozen = &policy;
                     let mut gradients: Vec<(f64, Vec<[f64; 2]>)> =
                         parallel::par_map_indexed(n_gradients, |idx| {
-                            let seed = self.seed + (idx + it * n_gradients) as u64;
+                            let seed = self.seed.wrapping_add((idx + it * n_gradients) as u64);
                             let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
                             let grad: Vec<[f64; 2]> = frozen
                                 .iter()
@@ -432,6 +433,19 @@ mod tests {
         d.push("c", "b", 1.0);
         d.push("c", "a", 1.0);
         d
+    }
+
+    #[test]
+    fn extreme_seed_does_not_overflow() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 2.0);
+        d.push("b", "a", 1.0);
+        let algo = EsRum {
+            seed: u64::MAX,
+            min_obs: 0,
+            ..Default::default()
+        };
+        assert!(algo.fit(&d).is_ok());
     }
 
     #[test]

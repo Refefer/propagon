@@ -139,9 +139,15 @@ pub fn calibration_table(
 
     for (&p, &o) in implied.iter().zip(outcomes) {
         // Final bucket is closed on the right so p == 1.0 lands in it.
-        let mut b = (p * n).floor() as usize;
-        if b >= n_buckets {
-            b = n_buckets - 1;
+        let mut b = ((p * n).floor() as usize).min(n_buckets - 1);
+
+        // `p * n` can round across a boundary (0.29 · 100 = 28.999…), which
+        // would file p outside the [lo, hi) the bin reports. Settle it
+        // against the same edges the output uses.
+        if b + 1 < n_buckets && p >= (b + 1) as f64 / n {
+            b += 1;
+        } else if b > 0 && p < b as f64 / n {
+            b -= 1;
         }
         sum_pred[b] += p;
         count[b] += 1;
@@ -193,6 +199,21 @@ mod tests {
         assert!((closing_line_value(2.10, 2.00).unwrap() - 0.05).abs() < 1e-12);
         // The reverse is negative.
         assert!((closing_line_value(2.00, 2.10).unwrap() + 0.047619047619047616).abs() < 1e-12);
+    }
+
+    #[test]
+    fn calibration_bins_match_their_reported_edges() {
+        // 0.29 · 100 rounds down to 28.999…; it still belongs to [0.29, 0.30).
+        for (p, buckets) in [(0.29, 100), (0.57, 100), (0.58, 100), (0.3, 10), (1.0, 10)] {
+            let table = calibration_table(&[p], &[true], buckets).unwrap();
+            let bin = table.iter().find(|b| b.count == 1).unwrap();
+            assert!(
+                bin.lo <= p && (p < bin.hi || p == 1.0),
+                "{p} filed in [{}, {})",
+                bin.lo,
+                bin.hi
+            );
+        }
     }
 
     #[test]

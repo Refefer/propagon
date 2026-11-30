@@ -201,3 +201,7 @@ def test_blade_chest_weights_are_multiplicities_not_step_sizes():
     assert all(math.isfinite(v) for v in heavy.values())
     assert heavy == pytest.approx(base, abs=1e-6)
     assert heavy["a"] > heavy["b"] > heavy["c"]
+
+
+def test_fractional_kelly_accepts_its_documented_keyword():
+    assert pg.fractional_kelly(0.6, 1.0, lambda_=0.5) == pytest.approx(0.1)

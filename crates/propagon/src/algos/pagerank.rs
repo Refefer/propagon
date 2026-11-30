@@ -99,6 +99,15 @@ impl PageRank {
         if g.is_empty() {
             return Err(Error::EmptyDataset);
         }
+
+        // Outside [0, 1] the update is no longer a mixture of two
+        // distributions and returns negative or NaN "probabilities".
+        if !(0.0..=1.0).contains(&self.damping) {
+            return Err(Error::InvalidInput(format!(
+                "page-rank damping must be in [0, 1], got {}",
+                self.damping
+            )));
+        }
         let n = g.n_nodes();
 
         // `None` = uniform restart, kept implicit so the classic path
@@ -282,6 +291,23 @@ mod tests {
     }
 
     /// v1 `test_example`: 1 iteration, Sink::None.
+    #[test]
+    fn damping_outside_the_unit_interval_is_rejected() {
+        let mut g = GraphDataset::new();
+        g.push("a", "b", 1.0);
+        g.push("b", "a", 1.0);
+        for damping in [1.5, -0.5, f64::NAN] {
+            let algo = PageRank {
+                damping,
+                ..Default::default()
+            };
+            assert!(
+                matches!(algo.fit(&g), Err(Error::InvalidInput(_))),
+                "damping {damping}"
+            );
+        }
+    }
+
     #[test]
     fn one_iteration_no_sink() {
         let pr = PageRank {
