@@ -5,6 +5,12 @@
 //! comparisons that `j` won (scaled by `1/d_max`, remainder as self-loop).
 //! The stationary distribution is a consistent, near-optimal Bradley-Terry
 //! estimate — spectral speed, MLE-grade statistics.
+//!
+//! Gotcha: the walk mixes slowly on long, thin comparison graphs (a chain of
+//! `n` entities needs on the order of `n²` sweeps), and the tail of the
+//! distribution settles last. Hitting the sweep cap logs a warning and
+//! returns the last iterate, whose strength ratios are then compressed
+//! toward 1.
 
 use std::collections::HashMap;
 
@@ -110,6 +116,7 @@ impl Ranker for RankCentrality {
             let progress = opts.progress;
             progress.start("rank-centrality sweeps", Some(self.iterations as u64));
             let mut pi = vec![1.0 / n as f64; n];
+            let mut converged = false;
             for it in 0..self.iterations {
                 let frozen = &pi;
                 let mut next = parallel::par_map_indexed(n, |i| {
@@ -125,10 +132,21 @@ impl Ranker for RankCentrality {
                 pi = next;
                 progress.update(it as u64 + 1);
                 if delta < self.tolerance {
+                    converged = true;
                     break;
                 }
             }
             progress.finish();
+
+            if !converged {
+                log::warn!(
+                    "rank-centrality stopped at the {}-sweep cap before the walk \
+                     settled to tolerance {:e}; scores of weak entities are still \
+                     moving, raise iterations",
+                    self.iterations,
+                    self.tolerance
+                );
+            }
             pi
         });
 

@@ -5,7 +5,9 @@
 //! Bradley-Terry likelihood at every game plus a Wiener-process prior along
 //! each player's timeline; the joint MAP over all (player, day) ratings is
 //! found by Newton sweeps that solve each player's tridiagonal system exactly
-//! (LU forward elimination + back substitution, Appendix B). Dataset
+//! (LU forward elimination + back substitution, Appendix B), each followed by
+//! an exact solve for the common offset of every connected group of players
+//! (the one direction player-at-a-time updates barely move). Dataset
 //! **periods** are the time axis: period index = integer time `t`, a player's
 //! "days" are the periods it appears in, and the Wiener variance between
 //! consecutive days is `w2 · Δt`. Row weight = game multiplicity.
@@ -27,9 +29,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::connected_components;
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
+use crate::mathx::bracketed_root;
 use crate::state;
 use crate::traits::{FitOptions, RankModel, Ranker};
 
@@ -118,7 +122,8 @@ impl Whr {
         let mut rhs = vec![0.0f64; scratch];
 
         for it in 0..self.iterations {
-            let delta = layout.sweep(self.w2, &mut ratings, &mut diag, &mut rhs);
+            let moved = layout.sweep(self.w2, &mut ratings, &mut diag, &mut rhs);
+            let delta = moved.max(layout.recenter(self.prior_games, &mut ratings));
             progress.update(it as u64 + 1);
 
             if it % 10 == 0 {
@@ -215,6 +220,9 @@ struct Layout {
     /// Global day `g`'s terms are `terms[term_offsets[g]..term_offsets[g+1]]`.
     term_offsets: Vec<usize>,
     terms: Vec<GameTerm>,
+    /// Players grouped by connected component of the game graph. Within a
+    /// group only the anchor draws see a common shift of every rating.
+    groups: Vec<Vec<u32>>,
 }
 
 impl Layout {
@@ -292,11 +300,14 @@ impl Layout {
             term_offsets.push(terms.len());
         }
 
+        let groups = connected_components(n, data.rows().map(|(w, l, _)| (w, l)));
+
         Layout {
             day_offsets,
             day_periods,
             term_offsets,
             terms,
+            groups,
         }
     }
 
@@ -413,6 +424,51 @@ impl Layout {
         }
 
         max_delta
+    }
+
+    /// Solves the one direction the per-player sweep converges on slowly: a
+    /// common shift of every rating in a connected group.
+    ///
+    /// Game and Wiener terms only see rating differences, so along that
+    /// direction the posterior is just the group's anchor draws. A sweep
+    /// moves it by about `prior_games / Σ weights` of the remaining gap, which
+    /// with heavy game counts is slow enough to look converged. Here the
+    /// shift `c` is solved exactly instead: the root of
+    /// `Σ_players (½ − σ(r_first + c))`, monotone in `c` and bracketed by the
+    /// negated extreme first-day ratings. With `prior_games = 0` there is no
+    /// anchor and the shift is a free gauge, left alone. Returns the largest
+    /// |shift| applied.
+    fn recenter(&self, prior_games: f64, ratings: &mut [f64]) -> f64 {
+        if prior_games <= 0.0 {
+            return 0.0;
+        }
+        let mut max_shift = 0.0f64;
+
+        for group in &self.groups {
+            let firsts: Vec<f64> = group
+                .iter()
+                .map(|&p| ratings[self.day_offsets[p as usize]])
+                .collect();
+            let lo = -firsts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let hi = -firsts.iter().copied().fold(f64::INFINITY, f64::min);
+            let pull = |c: f64| firsts.iter().map(|r| 0.5 - sigmoid(r + c)).sum::<f64>();
+
+            // None only for non-finite ratings, which the next sweep's
+            // returned delta already exposes; skip rather than mask it.
+            let Some(shift) = bracketed_root(pull, lo, hi, 1e-13, 200) else {
+                continue;
+            };
+
+            for &p in group {
+                let (start, len) = self.player_span(p as usize);
+                ratings[start..start + len]
+                    .iter_mut()
+                    .for_each(|r| *r += shift);
+            }
+            max_shift = max_shift.max(shift.abs());
+        }
+
+        max_shift
     }
 
     /// Per-day posterior standard deviations (natural scale): the diagonal
@@ -821,6 +877,58 @@ mod tests {
 
         for g in joint_gradients(&m, &d, &algo, &["a", "b", "c"]) {
             assert!(g.abs() < 1e-6, "stationarity violated: g = {g:e}");
+        }
+    }
+
+    /// Heavy game counts at default settings: the MAP of a two-player record
+    /// is symmetric about the anchor whatever the weights, and does not
+    /// depend on which player was interned first.
+    #[test]
+    fn heavy_records_reach_the_symmetric_map() {
+        for scale in [1.0f32, 10.0, 100.0, 10_000.0] {
+            let mut d = PairwiseDataset::new();
+            d.push("a", "b", 60.0 * scale);
+            d.push("b", "a", 40.0 * scale);
+            let algo = Whr::default();
+            let m = algo.fit(&d).unwrap();
+            let (_, ra) = natural(&m, "a");
+            let (_, rb) = natural(&m, "b");
+            assert!((ra[0] + rb[0]).abs() < 1e-4, "scale {scale}: {ra:?} {rb:?}");
+
+            let total = f64::from(100.0 * scale);
+            for g in joint_gradients(&m, &d, &algo, &["a", "b"]) {
+                assert!(g.abs() / total < 1e-5, "scale {scale}: g = {g:e}");
+            }
+        }
+    }
+
+    /// Two groups that never meet are each centred on the anchor, in either
+    /// interning order.
+    #[test]
+    fn separate_groups_are_each_centred() {
+        let rows = [
+            ("a", "b", 300.0),
+            ("b", "a", 200.0),
+            ("c", "d", 350.0),
+            ("d", "c", 150.0),
+        ];
+        for reversed in [false, true] {
+            let mut d = PairwiseDataset::new();
+            let mut order: Vec<_> = rows.to_vec();
+            if reversed {
+                order.reverse();
+            }
+            for (w, l, x) in order {
+                d.push(w, l, x);
+            }
+            let m = Whr::default().fit(&d).unwrap();
+            let s: HashMap<&str, f64> = m.scores().collect();
+            assert!((s["a"] + s["b"]).abs() < 0.01, "{s:?}");
+            assert!((s["c"] + s["d"]).abs() < 0.01, "{s:?}");
+            assert!(
+                (s["a"] - 35.2).abs() < 0.1 && (s["c"] - 73.5).abs() < 0.1,
+                "{s:?}"
+            );
         }
     }
 
