@@ -4,25 +4,30 @@
 //! The original latent-score model: each entity's perceived quality is a
 //! Gaussian draw around its scale value μ, and `P(i ≻ j) = Φ(μ_i − μ_j)`
 //! (Case V: equal variances, zero correlation; the σ√2 is absorbed into the
-//! μ scale). Fits the MLE by Jacobi-style diagonal Newton sweeps — every
-//! entity steps `g_i / h_i` computed from a frozen copy of μ, with the
-//! always-positive Fisher curvature as `h_i` — initialized from inverse-Φ of
-//! smoothed empirical win rates and mean-centered every sweep (the
-//! likelihood only identifies differences of μ).
+//! μ scale). Fits the MLE by cyclic coordinate ascent: each entity in turn
+//! takes a Fisher-scoring step `g_i / h_i` against the latest μ, halved
+//! until its own (concave) log-likelihood does not drop. The fit is
+//! initialized from inverse-Φ of smoothed empirical win rates and
+//! mean-centered every sweep (the likelihood only identifies differences
+//! of μ).
 //!
 //! Assumes weights are win counts: a row `(a, b, x)` is `x` wins of `a`
 //! over `b`.
 //!
-//! Gotcha: under separation (an undefeated or winless entity) the MLE does
-//! not exist — μ runs away to ±∞, surfaced as a numeric error once any |μ|
-//! passes 30. `pseudo_count` adds that many virtual wins in **both**
-//! directions of every observed pair, which restores a finite optimum.
+//! Gotcha: under separation (an undefeated or winless entity, or more
+//! generally a group that never loses to the rest) the MLE does not exist —
+//! μ would run away to ±∞. That is detected up front from the win graph and
+//! returned as a numeric error. `pseudo_count` adds that many virtual wins
+//! in **both** directions of every observed pair, which restores a finite
+//! optimum.
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::{impl_simple_score_model, require_connected};
+use crate::algos::common::{
+    impl_simple_score_model, require_connected, require_strongly_connected,
+};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -69,11 +74,65 @@ const PHI_FLOOR: f64 = 1e-12;
 /// non-separated dataset pushes any centered μ anywhere near this.
 const MU_LIMIT: f64 = 30.0;
 
-/// Jacobi damping: both endpoints of a pair step simultaneously, so a full
-/// `g/h` step applies each pairwise correction twice — an oscillation that
-/// *grows* even for two entities. Halving makes the two-entity sweep exactly
-/// the 1-D Newton step on the gap.
-const STEP_DAMPING: f64 = 0.5;
+/// Most halvings tried on one coordinate step before holding still. A raw
+/// Fisher step can overshoot by orders of magnitude on a lopsided record
+/// (the curvature collapses with φ² in the tail), so the search has to be
+/// able to shrink it a long way.
+const MAX_HALVINGS: usize = 60;
+
+/// One entity's opponents as `(j, wins over j, losses to j)`.
+type Neighbors = [(u32, f64, f64)];
+
+/// Entity `i`'s share of the log-likelihood with its own score set to `m`:
+/// `Σ_j w_ij ln Φ(m − μ_j) + w_ji ln Φ(μ_j − m)`. Concave in `m`.
+fn coordinate_loglik(m: f64, adj: &Neighbors, mu: &[f64]) -> f64 {
+    adj.iter()
+        .map(|&(j, w_ij, w_ji)| {
+            let d = m - mu[j as usize];
+            w_ij * norm_cdf(d).max(PHI_FLOOR).ln() + w_ji * norm_cdf(-d).max(PHI_FLOOR).ln()
+        })
+        .sum()
+}
+
+/// One safeguarded Fisher-scoring step for entity `i`, returning its new
+/// score.
+///
+/// The raw step is `g/h` with the always-positive Fisher curvature `h`. It
+/// is exact near the optimum but can overshoot wildly from a poor start, so
+/// it is halved until the entity's own log-likelihood does not decrease;
+/// concavity guarantees a short enough step qualifies. An entity with no
+/// usable curvature (no comparisons) holds still.
+fn coordinate_step(i: usize, adj: &Neighbors, mu: &[f64]) -> f64 {
+    let mut g = 0.0;
+    let mut h = 0.0;
+
+    for &(j, w_ij, w_ji) in adj {
+        let d = mu[i] - mu[j as usize];
+        let p = norm_cdf(d).max(PHI_FLOOR);
+        let q = norm_cdf(-d).max(PHI_FLOOR);
+        let pdf = norm_pdf(d);
+        g += w_ij * pdf / p - w_ji * pdf / q;
+        h += (w_ij + w_ji) * pdf * pdf / (p * q);
+    }
+
+    if h <= 0.0 || h.is_nan() || g == 0.0 {
+        return mu[i];
+    }
+
+    let base = coordinate_loglik(mu[i], adj, mu);
+    let mut step = g / h;
+
+    for _ in 0..MAX_HALVINGS {
+        let candidate = mu[i] + step;
+
+        if coordinate_loglik(candidate, adj, mu) >= base {
+            return candidate;
+        }
+        step *= 0.5;
+    }
+
+    mu[i]
+}
 
 /// Shifts μ to mean zero (the likelihood is translation-invariant, so this
 /// pins the one free degree of freedom).
@@ -122,6 +181,18 @@ impl Ranker for ThurstoneMosteller {
             }
         }
 
+        // Separation is decided on the regularized counts, structurally:
+        // the iteration cannot be trusted to reveal it, since Φ saturates
+        // and the ascent then stalls at a large but finite μ.
+        require_strongly_connected(
+            n,
+            wins.iter()
+                .filter(|&(&(a, b), &w)| a != b && w > 0.0)
+                .map(|(&pair, _)| pair),
+            "thurstone",
+            "set pseudo_count > 0 to regularize",
+        )?;
+
         // Per-entity opponents as (j, w_ij, w_ji), in deterministic order.
         let mut neighbors: Vec<Vec<(u32, f64, f64)>> = vec![Vec::new(); n];
         for &(a, b) in &unordered {
@@ -135,8 +206,11 @@ impl Ranker for ThurstoneMosteller {
             neighbors[b as usize].push((a, w_ba, w_ab));
         }
 
-        // Classical initialization: mean inverse-Φ of smoothed win rates
-        // against each observed opponent. The clamp keeps norm_ppf strictly
+        // Classical initialization: mean inverse-Φ of smoothed win rates.
+        // Each probit estimates a *gap* μ_i − μ_j, so the mean runs over the
+        // opponents plus the entity itself (gap 0) — averaging over the
+        // opponents alone would hand each endpoint the whole gap and start a
+        // pair at twice its distance. The clamp keeps norm_ppf strictly
         // inside its (0, 1) domain.
         let mut mu: Vec<f64> = neighbors
             .iter()
@@ -151,7 +225,7 @@ impl Ranker for ThurstoneMosteller {
                         norm_ppf(p)
                     })
                     .sum();
-                sum / adj.len() as f64
+                sum / (adj.len() + 1) as f64
             })
             .collect();
         center(&mut mu);
@@ -160,30 +234,11 @@ impl Ranker for ThurstoneMosteller {
         progress.start("thurstone sweeps", Some(self.iterations as u64));
 
         for it in 0..self.iterations {
-            let frozen = &mu;
-            let mut next: Vec<f64> = (0..n)
-                .map(|i| {
-                    let mut g = 0.0;
-                    let mut h = 0.0;
+            let mut next = mu.clone();
 
-                    for &(j, w_ij, w_ji) in &neighbors[i] {
-                        let d = frozen[i] - frozen[j as usize];
-                        let p = norm_cdf(d).max(PHI_FLOOR);
-                        let q = norm_cdf(-d).max(PHI_FLOOR);
-                        let pdf = norm_pdf(d);
-                        g += w_ij * pdf / p - w_ji * pdf / q;
-                        h += (w_ij + w_ji) * pdf * pdf / (p * q);
-                    }
-
-                    // h = 0 only for entities with no comparisons (or pdf
-                    // underflow far past the divergence limit): hold still.
-                    if h > 0.0 {
-                        frozen[i] + STEP_DAMPING * g / h
-                    } else {
-                        frozen[i]
-                    }
-                })
-                .collect();
+            for (i, adj) in neighbors.iter().enumerate() {
+                next[i] = coordinate_step(i, adj, &next);
+            }
             center(&mut next);
 
             let runaway: Vec<&str> = next
@@ -337,5 +392,43 @@ mod tests {
         let mut second = Vec::new();
         loaded.save_jsonl(&mut second).unwrap();
         assert_eq!(first, second);
+    }
+
+    /// Lopsided records are ordinary data, not separation: the fitted gap
+    /// must be the probit of the win rate, with the winner on top.
+    #[test]
+    fn lopsided_records_fit_the_probit_gap() {
+        for (wins, losses) in [(19.0, 1.0), (39.0, 1.0), (99.0, 1.0), (999.0, 1.0)] {
+            let mut d = PairwiseDataset::new();
+            d.push("a", "b", wins);
+            d.push("b", "a", losses);
+            let m = ThurstoneMosteller::default().fit(&d).unwrap();
+            let s: std::collections::HashMap<_, _> = m.scores().collect();
+            let want = norm_ppf(f64::from(wins) / f64::from(wins + losses));
+            let gap = s["a"] - s["b"];
+            assert!(
+                (gap - want).abs() < 1e-4,
+                "{wins}:{losses} gap {gap} vs {want}"
+            );
+        }
+    }
+
+    /// Separation is not only "someone is undefeated": here everyone has a
+    /// win and a loss, but {a, b} never lose to {c, d}.
+    #[test]
+    fn group_separation_is_detected() {
+        let mut d = PairwiseDataset::new();
+        for (w, l) in [
+            ("a", "b"),
+            ("b", "a"),
+            ("c", "d"),
+            ("d", "c"),
+            ("a", "c"),
+            ("b", "d"),
+        ] {
+            d.push(w, l, 1.0);
+        }
+        let err = ThurstoneMosteller::default().fit(&d).unwrap_err();
+        assert!(matches!(err, Error::Numeric(_)), "{err}");
     }
 }

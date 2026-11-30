@@ -81,6 +81,68 @@ pub(crate) fn require_connected(
     }
 }
 
+/// Fails unless the win digraph (`winner → loser` edges) over the entities
+/// that appear in `wins` is strongly connected.
+///
+/// This is Ford's condition for a finite paired-comparison MLE: if the
+/// entities split into two groups where one never loses to the other, the
+/// likelihood keeps rising as the groups are pushed apart and no optimum
+/// exists. A digraph is strongly connected exactly when one node reaches
+/// every other both along the edges and against them, so two traversals
+/// from the first seen entity decide it. `remedy` is appended to the error
+/// so each caller can name its own way out.
+pub(crate) fn require_strongly_connected(
+    n: usize,
+    wins: impl Iterator<Item = (u32, u32)>,
+    algorithm: &str,
+    remedy: &str,
+) -> Result<()> {
+    /// Marks everything reachable from `start` along `adj`.
+    fn reach(adj: &[Vec<u32>], start: u32) -> Vec<bool> {
+        let mut seen = vec![false; adj.len()];
+        let mut stack = vec![start];
+        seen[start as usize] = true;
+
+        while let Some(node) = stack.pop() {
+            for &next in &adj[node as usize] {
+                if !seen[next as usize] {
+                    seen[next as usize] = true;
+                    stack.push(next);
+                }
+            }
+        }
+        seen
+    }
+
+    let mut beats: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut loses_to: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut present = vec![false; n];
+
+    for (w, l) in wins {
+        beats[w as usize].push(l);
+        loses_to[l as usize].push(w);
+        present[w as usize] = true;
+        present[l as usize] = true;
+    }
+
+    let Some(start) = (0..n as u32).find(|&i| present[i as usize]) else {
+        return Ok(());
+    };
+    let forward = reach(&beats, start);
+    let backward = reach(&loses_to, start);
+    let separated = (0..n).any(|i| present[i] && !(forward[i] && backward[i]));
+
+    if separated {
+        Err(Error::Numeric(format!(
+            "{algorithm}: no finite optimum exists — the entities split into \
+             groups where one never loses to the other (for example an \
+             undefeated or winless entity); {remedy}"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
 /// The comparison-graph edges of a games dataset for [`require_connected`]:
 /// each game links its first side-1 player to every other participant, which
 /// is enough to put the whole game in one component.
