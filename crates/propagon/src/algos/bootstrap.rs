@@ -16,6 +16,14 @@
 //! skipped and counted ([`BootstrapModel::replicates_ok`]); only when fewer
 //! than half survive does the whole fit fail, carrying the first error.
 //!
+//! Gotcha: score intervals pool only scores on the inner model's fitted
+//! scale ([`RankModel::comparable_scores`]). BT-MM and Plackett-Luce set
+//! undefeated and winless entities aside with a game count for a score; a
+//! replicate where resampling does that to an entity contributes to its rank
+//! interval but not its score interval, so `n_rep` can be below
+//! `replicates_ok`. Their strengths are also renormalized over whoever
+//! remains ranked, which widens score intervals slightly on such data.
+//!
 //! Determinism: replicate `k` draws from its own stream seeded
 //! `seed.wrapping_add(k)`, replicates are aggregated in index order and
 //! entities in name order, so results are bit-stable at any thread count.
@@ -147,15 +155,20 @@ where
 /// score and rank intervals.
 ///
 /// The entity universe is the point model's, ordered by name. Replicate
-/// models are read in index order and matched by name: per entity, score
-/// samples come from each replicate's `scores()` and rank samples from its
-/// 1-based `sorted_scores` position (score descending, ties broken by name —
-/// the positions are distinct, so "dense" here means no gaps). Entities a
-/// replicate did not emit contribute nothing to it (`n_rep` records the
-/// coverage); replicate-only names with no point row are skipped. Entities
-/// no replicate emitted keep `n_rep = 0` and an interval collapsed to the
-/// point estimate. Intervals are empirical central quantiles at
-/// `(1 ± credible) / 2` over the sorted samples.
+/// models are read in index order and matched by name: per entity, rank
+/// samples come from each replicate's 1-based `sorted_scores` position (score
+/// descending, ties broken by name — the positions are distinct, so "dense"
+/// here means no gaps) and score samples from its `comparable_scores()`.
+///
+/// Scores are pooled only where they share the point estimate's scale: a
+/// replicate in which resampling left the entity undefeated or winless
+/// reports a game count for it, not a strength, so that replicate adds a
+/// rank sample but no score sample. An entity whose *point* score is itself
+/// off the fitted scale gets no score samples at all. `n_rep` counts the
+/// score samples; with none, the score interval stays collapsed to the point
+/// estimate. Replicate-only names with no point row are skipped. Intervals
+/// are empirical central quantiles at `(1 ± credible) / 2` over the sorted
+/// samples.
 fn aggregate<M: RankModel>(
     point: &M,
     models: &[M],
@@ -182,14 +195,28 @@ fn aggregate<M: RankModel>(
         }
     }
 
+    let mut on_scale = vec![false; n];
+    for (name, _) in point.comparable_scores() {
+        if let Some(&i) = index.get(name) {
+            on_scale[i] = true;
+        }
+    }
+
     let mut score_samples: Vec<Vec<f64>> = vec![Vec::new(); n];
     let mut rank_samples: Vec<Vec<f64>> = vec![Vec::new(); n];
 
     for model in models {
-        for (pos, (name, s)) in model.sorted_scores().into_iter().enumerate() {
+        for (pos, (name, _)) in model.sorted_scores().into_iter().enumerate() {
             if let Some(&i) = index.get(name) {
-                score_samples[i].push(s);
                 rank_samples[i].push((pos + 1) as f64);
+            }
+        }
+
+        for (name, s) in model.comparable_scores() {
+            if let Some(&i) = index.get(name)
+                && on_scale[i]
+            {
+                score_samples[i].push(s);
             }
         }
     }
@@ -201,21 +228,22 @@ fn aggregate<M: RankModel>(
     let mut rank_hi = rank_point.clone();
     let mut n_rep = vec![0u64; n];
 
+    // An empty sample set leaves that interval collapsed to the point
+    // estimate (and, for scores, n_rep at 0).
     for (i, samples) in score_samples.iter_mut().enumerate() {
-        if samples.is_empty() {
-            // No surviving replicate emitted this entity: the interval
-            // stays collapsed to the point estimate, n_rep stays 0.
-            continue;
+        if !samples.is_empty() {
+            n_rep[i] = samples.len() as u64;
+            samples.sort_unstable_by(f64::total_cmp);
+            lo[i] = quantile(samples, tail);
+            hi[i] = quantile(samples, 1.0 - tail);
         }
-        n_rep[i] = samples.len() as u64;
-        samples.sort_unstable_by(f64::total_cmp);
-        lo[i] = quantile(samples, tail);
-        hi[i] = quantile(samples, 1.0 - tail);
 
         let ranks = &mut rank_samples[i];
-        ranks.sort_unstable_by(f64::total_cmp);
-        rank_lo[i] = quantile(ranks, tail);
-        rank_hi[i] = quantile(ranks, 1.0 - tail);
+        if !ranks.is_empty() {
+            ranks.sort_unstable_by(f64::total_cmp);
+            rank_lo[i] = quantile(ranks, tail);
+            rank_hi[i] = quantile(ranks, 1.0 - tail);
+        }
     }
 
     Ok(BootstrapModel {
@@ -302,8 +330,9 @@ impl BootstrapModel {
             .map(|(i, name)| (name, self.rank_point[i], self.rank_lo[i], self.rank_hi[i]))
     }
 
-    /// Per-entity coverage: how many surviving replicates emitted the
-    /// entity. Zero means the intervals collapsed to the point estimate.
+    /// Per-entity coverage: how many surviving replicates contributed a
+    /// score on the fitted scale. Zero means the score interval collapsed to
+    /// the point estimate.
     pub fn coverage(&self) -> impl Iterator<Item = (&str, u64)> {
         self.names
             .names()
@@ -513,6 +542,27 @@ mod tests {
         assert_eq!(ranks["a"], (1.0, 1.0, 1.0));
         assert_eq!(ranks["b"], (2.0, 2.0, 2.0));
         assert!(m.coverage().all(|(_, n_rep)| n_rep == 9));
+    }
+
+    /// Default BT-MM sets an undefeated entity aside with its win count as
+    /// the score. Replicates where resampling leaves `a` undefeated must not
+    /// leak that count into the interval of its strength.
+    #[test]
+    fn off_scale_replicates_stay_out_of_score_intervals() {
+        let mut d = PairwiseDataset::new();
+        for (w, l, n) in [("a", "b", 6), ("b", "a", 1), ("a", "c", 4), ("c", "a", 1)] {
+            for _ in 0..n {
+                d.push(w, l, 1.0);
+            }
+        }
+        let m = Bootstrap::new(BradleyTerryMM::default()).fit(&d).unwrap();
+
+        let (_, point, lo, hi) = m.intervals().find(|(name, ..)| *name == "a").unwrap();
+        assert!(lo <= point && point <= hi, "[{lo}, {hi}] vs {point}");
+        assert!(hi <= 1.0, "a strength interval cannot exceed 1, got {hi}");
+
+        let (_, n_rep) = m.coverage().find(|(name, _)| *name == "a").unwrap();
+        assert!(n_rep > 0 && (n_rep as usize) < m.replicates_ok(), "{n_rep}");
     }
 
     #[test]
