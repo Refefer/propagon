@@ -222,6 +222,11 @@ impl PlackettLuce {
 
         let n = data.n_entities();
         let mut ballots: Vec<Vec<u32>> = data.rankings().map(<[u32]>::to_vec).collect();
+        let mut ranked_somewhere = vec![false; n];
+        for &id in ballots.iter().flatten() {
+            ranked_somewhere[id as usize] = true;
+        }
+        let mut stripped = vec![false; n];
         let mut undefeated: Vec<(u32, f64)> = Vec::new();
         let mut winless: Vec<(u32, f64)> = Vec::new();
 
@@ -264,6 +269,10 @@ impl PlackettLuce {
 
             if !stripped_any {
                 break;
+            }
+
+            for (flag, now) in stripped.iter_mut().zip(&strip) {
+                *flag |= *now;
             }
 
             for ballot in &mut ballots {
@@ -378,6 +387,17 @@ impl PlackettLuce {
 
         progress.finish();
 
+        // An item that was neither always-first nor always-last, but whose
+        // ballots all shrank to a single item once its neighbours were
+        // stripped, has no one left to be compared with. It is a group of
+        // one — alone on its scale, worth 1 — rather than absent.
+        for id in (0..n).filter(|&id| ranked_somewhere[id] && !stripped[id] && !active[id]) {
+            sections.push(Section {
+                kind: SectionKind::Ranked,
+                entries: vec![(id as u32, 1.0)],
+            });
+        }
+
         for (kind, mut entries) in [
             (SectionKind::Undefeated, undefeated),
             (SectionKind::Winless, winless),
@@ -431,6 +451,27 @@ mod tests {
             }
         }
         ll
+    }
+
+    /// `mid` sits between an always-first and an always-last item on its
+    /// only ballot; once both are stripped it has no ballot left, but it
+    /// must not drop out of the model.
+    #[test]
+    fn item_orphaned_by_stripping_is_kept() {
+        let mut d = RankingsDataset::new();
+        d.push_ranking(["top", "mid", "low"]).unwrap();
+        d.push_ranking(["p", "q"]).unwrap();
+        d.push_ranking(["q", "p"]).unwrap();
+        let m = PlackettLuce::default().fit(&d).unwrap();
+
+        assert_eq!(m.scores().count(), d.n_entities());
+        let alone = m
+            .sections()
+            .iter()
+            .find(|s| s.entries.iter().any(|&(id, _)| m.name(id) == Some("mid")))
+            .unwrap();
+        assert_eq!(alone.kind, SectionKind::Ranked);
+        assert_eq!(alone.entries, vec![(alone.entries[0].0, 1.0)]);
     }
 
     #[test]

@@ -22,10 +22,9 @@
 //! Gotchas: items sharing no comparisons still get `S_ij = n/2 > 0`, so the
 //! Laplacian is connected and the solve always succeeds — but on genuinely
 //! disconnected *data* the relative placement of the blocks is meaningless.
-//! A near-zero eigengap (perfectly symmetric data) slows convergence; the
-//! iteration cap then returns the last iterate with a warning, and that
-//! iterate still depends on the seed — raise `iterations` if the warning
-//! appears. Data with no decisive pair at all (every pair tied) has no
+//! A near-zero eigengap (perfectly symmetric data) slows convergence;
+//! reaching the iteration cap is a numeric error, because the iterate there
+//! still depends on the seed. Data with no decisive pair at all (every pair tied) has no
 //! seriation axis and scores every entity `0`.
 
 use std::collections::HashMap;
@@ -164,7 +163,7 @@ impl Ranker for SerialRank {
         net.s_mul(&ones, &mut scratch, &mut degree);
         let sigma = degree.iter().copied().fold(0.0f64, f64::max);
 
-        let scores = parallel::run_scoped(opts, || {
+        let (converged, scores) = parallel::run_scoped(opts, || {
             let progress = opts.progress;
             progress.start("fiedler iterations", Some(self.iterations as u64));
 
@@ -183,8 +182,11 @@ impl Ranker for SerialRank {
                     .collect();
                 project_and_normalize(&mut next);
 
+                // A zero iterate means M vanishes on 𝟙⊥: no pair is
+                // decisive, there is no axis to find, and zero is the answer.
+                let no_axis = next.iter().all(|x| *x == 0.0);
                 let align: f64 = v.iter().zip(&next).map(|(a, b)| a * b).sum();
-                let done = 1.0 - align.abs() < self.tolerance;
+                let done = no_axis || 1.0 - align.abs() <= self.tolerance;
                 v = next;
                 progress.update(it as u64 + 1);
                 if done {
@@ -193,12 +195,6 @@ impl Ranker for SerialRank {
                 }
             }
             progress.finish();
-            if !converged {
-                log::warn!(
-                    "serial-rank hit the iteration cap before the Fiedler \
-                     vector settled (near-zero eigengap?); ordering may be soft"
-                );
-            }
 
             // Canonical sign: more total wins should mean a higher coordinate.
             let mut net_wins = vec![0.0f64; n];
@@ -210,8 +206,18 @@ impl Ranker for SerialRank {
             if orient < 0.0 || (orient == 0.0 && v.first().copied().unwrap_or(0.0) < 0.0) {
                 v.iter_mut().for_each(|x| *x = -*x);
             }
-            v
+            (converged, v)
         });
+
+        // Short of convergence the iterate is still a blend of eigenvectors
+        // weighted by the random start, so the ordering depends on the seed.
+        if !converged {
+            return Err(Error::Numeric(format!(
+                "serial-rank did not settle to tolerance {:e} in {} iterations \
+                 (near-zero eigengap, e.g. symmetric data); raise iterations",
+                self.tolerance, self.iterations
+            )));
+        }
 
         Ok(SerialRankModel {
             params: *self,
@@ -352,9 +358,9 @@ mod tests {
                 d.push(names[i], names[j], 1.0);
             }
         }
-        // tolerance 0 disables the alignment early-exit (it is quadratic in
-        // the eigenvector residual, so it can stop with ~1e-4 coordinate
-        // error); the full iteration budget pins the coordinates hard.
+        // tolerance 0 asks for exact alignment between successive iterates.
+        // The default early-exit is quadratic in the eigenvector residual,
+        // so it can stop with ~1e-4 coordinate error; this pins them hard.
         let algo = SerialRank {
             tolerance: 0.0,
             ..SerialRank::default()
