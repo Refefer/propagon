@@ -196,19 +196,31 @@ impl Ranker for Lsr {
         }
         require_positive_weights(data, "lsr")?;
         let chain = Chain::build(data);
-        // Invert the log/degree transform to recover a starting distribution.
-        let n = data.n_entities();
-        let mut pi = vec![1.0 / n as f64; n];
-        for (name, s) in init.scores() {
-            if let Some(id) = data.interner().get(name) {
-                pi[id as usize] = s.exp() * chain.degree[id as usize].max(EPS);
-            }
-        }
-        let total: f64 = pi.iter().sum();
-        pi.iter_mut().for_each(|v| *v /= total);
 
-        let (err, scores) =
-            parallel::run_scoped(opts, || self.power_method(&chain, Some(pi), opts.progress));
+        let (err, scores) = match self.estimator {
+            Estimator::PowerMethod => {
+                // Invert the log/degree transform to recover a starting
+                // distribution.
+                let n = data.n_entities();
+                let mut pi = vec![1.0 / n as f64; n];
+                for (name, s) in init.scores() {
+                    if let Some(id) = data.interner().get(name) {
+                        pi[id as usize] = s.exp() * chain.degree[id as usize].max(EPS);
+                    }
+                }
+                let total: f64 = pi.iter().sum();
+                pi.iter_mut().for_each(|v| *v /= total);
+
+                parallel::run_scoped(opts, || self.power_method(&chain, Some(pi), opts.progress))
+            }
+            // One walk starts from every node whatever the prior fit said,
+            // so there is nothing for `init` to seed: the configured
+            // estimator runs as in a cold fit rather than being swapped for
+            // the power method behind the caller's back.
+            Estimator::MonteCarlo => {
+                parallel::run_scoped(opts, || self.monte_carlo(&chain, opts.progress))
+            }
+        };
         log::debug!("lsr warm residual: {err:0.3e}");
         Ok(LsrModel {
             params: *self,
@@ -314,6 +326,27 @@ mod tests {
     use super::*;
 
     /// v1 `test_creating_tournament_graph`: 3-cycle chain structure.
+    #[test]
+    fn warm_fit_keeps_the_configured_estimator() {
+        let mut d = PairwiseDataset::new();
+        for (w, l, x) in [
+            ("a", "b", 3.0),
+            ("b", "a", 1.0),
+            ("b", "c", 2.0),
+            ("c", "b", 1.0),
+        ] {
+            d.push(w, l, x);
+        }
+        let algo = Lsr {
+            estimator: Estimator::MonteCarlo,
+            steps: 1000,
+            ..Default::default()
+        };
+        let cold = algo.fit(&d).unwrap();
+        let warm = algo.fit_warm(&d, &cold).unwrap();
+        assert_eq!(warm.sorted_scores(), cold.sorted_scores());
+    }
+
     #[test]
     fn extreme_seed_does_not_overflow() {
         let mut d = PairwiseDataset::new();

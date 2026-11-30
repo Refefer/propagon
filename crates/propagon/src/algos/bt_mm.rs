@@ -530,40 +530,49 @@ impl RankModel for BtmMmModel {
     fn load_jsonl<R: std::io::BufRead>(r: R) -> Result<Self> {
         let (params, lines): (BradleyTerryMM, Vec<EntryLine>) = state::load_model(r, "btm-mm")?;
         let mut names = Interner::new();
-        let mut sections: Vec<Section> = Vec::new();
+        let mut by_group: std::collections::BTreeMap<usize, Section> =
+            std::collections::BTreeMap::new();
+
         for line in lines {
             let id = names.intern(&line.id);
-            if line.g >= sections.len() {
-                sections.resize_with(line.g + 1, || Section {
+            by_group
+                .entry(line.g)
+                .or_insert_with(|| Section {
                     kind: line.k,
                     entries: Vec::new(),
-                });
-            }
-            sections[line.g].kind = line.k;
-            sections[line.g].entries.push((id, line.s));
+                })
+                .entries
+                .push((id, line.s));
         }
-        // Guarantee the two trailing bookkeeping sections exist.
-        ensure_trailing_sections(&mut sections);
+
+        // Rebuild the documented layout from the kinds, not the group
+        // numbers: empty sections write no lines, so a gap in `g` says
+        // nothing about which kind sat there.
+        let mut sections: Vec<Section> = Vec::new();
+        let mut undefeated = Vec::new();
+        let mut winless = Vec::new();
+
+        for section in by_group.into_values() {
+            match section.kind {
+                SectionKind::Ranked => sections.push(section),
+                SectionKind::Undefeated => undefeated.extend(section.entries),
+                SectionKind::Winless => winless.extend(section.entries),
+            }
+        }
+        sections.push(Section {
+            kind: SectionKind::Undefeated,
+            entries: undefeated,
+        });
+        sections.push(Section {
+            kind: SectionKind::Winless,
+            entries: winless,
+        });
+
         Ok(Self {
             params,
             names,
             sections,
         })
-    }
-}
-
-fn ensure_trailing_sections(sections: &mut Vec<Section>) {
-    if !sections.iter().any(|s| s.kind == SectionKind::Undefeated) {
-        sections.push(Section {
-            kind: SectionKind::Undefeated,
-            entries: Vec::new(),
-        });
-    }
-    if !sections.iter().any(|s| s.kind == SectionKind::Winless) {
-        sections.push(Section {
-            kind: SectionKind::Winless,
-            entries: Vec::new(),
-        });
     }
 }
 
@@ -583,6 +592,31 @@ mod tests {
         d.push("a", "c", 1.0);
         d.push("c", "a", 1.0);
         d
+    }
+
+    /// An empty Undefeated section writes no lines; loading must still put
+    /// it before Winless, as `sections()` documents.
+    #[test]
+    fn load_restores_the_section_layout() {
+        let mut d = chain();
+        d.push("a", "loser", 1.0);
+        let algo = BradleyTerryMM {
+            remove_total_losers: true,
+            ..Default::default()
+        };
+        let fitted = algo.fit(&d).unwrap();
+        let mut buf = Vec::new();
+        fitted.save_jsonl(&mut buf).unwrap();
+        let loaded = BtmMmModel::load_jsonl(buf.as_slice()).unwrap();
+
+        let kinds = |m: &BtmMmModel| -> Vec<(SectionKind, usize)> {
+            m.sections()
+                .iter()
+                .map(|s| (s.kind, s.entries.len()))
+                .collect()
+        };
+        assert_eq!(kinds(&loaded), kinds(&fitted));
+        assert_eq!(kinds(&loaded).last(), Some(&(SectionKind::Winless, 1)));
     }
 
     #[test]

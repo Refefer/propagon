@@ -18,15 +18,21 @@
 //! divergence — the main practical reason to choose this over plain BT-MM
 //! on sparse data. Sampling is inherently sequential; seeded and exactly
 //! reproducible at any thread count.
+//!
+//! Gotcha: entities interned in the dataset without any rows are absent
+//! from the model — with no data they would only echo the prior while still
+//! taking a share of the normalized scale.
 
 use rand::SeedableRng;
 use rand_distr::{Distribution as _, Gamma};
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::{reject_self_pairs, require_positive_weights};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
+use crate::mathx::quantile;
 use crate::state;
 use crate::traits::{FitOptions, RankModel, Ranker};
 
@@ -148,19 +154,37 @@ impl Ranker for BayesianBradleyTerry {
             )));
         }
 
+        // The posterior summaries are means and quantiles of the kept draws;
+        // with none there is nothing to summarize.
+        if self.samples == 0 {
+            return Err(Error::InvalidInput(
+                "bayesian-bradley-terry needs samples >= 1".into(),
+            ));
+        }
+        require_positive_weights(data, "bayesian-bradley-terry")?;
+        reject_self_pairs(data, "bayesian-bradley-terry")?;
+
         let n = data.n_entities();
 
         // Per unordered pair: total comparison weight; per entity: win sum.
         let mut pair_n: std::collections::HashMap<(u32, u32), f64> =
             std::collections::HashMap::new();
         let mut wins = vec![0.0f64; n];
+        // Interned but never compared (e.g. after a filter): such an entity
+        // would only ever draw from the prior, yet still take a share of the
+        // normalized scale and a rank. It is left out of the chain and the
+        // model instead.
+        let mut compared = vec![false; n];
 
         for (w, l, x) in data.rows() {
             let x = f64::from(x);
             let key = (w.min(l), w.max(l));
             *pair_n.entry(key).or_default() += x;
             wins[w as usize] += x;
+            compared[w as usize] = true;
+            compared[l as usize] = true;
         }
+        let active: Vec<usize> = (0..n).filter(|&i| compared[i]).collect();
 
         let mut pairs: Vec<((u32, u32), f64)> = pair_n.into_iter().collect();
         pairs.sort_unstable_by_key(|&(k, _)| k);
@@ -186,16 +210,16 @@ impl Ranker for BayesianBradleyTerry {
                 z_sum[j as usize] += z;
             }
 
-            for i in 0..n {
+            for &i in &active {
                 let shape = self.shape + wins[i];
                 let rate = self.rate + z_sum[i];
                 lambda[i] = Gamma::new(shape, 1.0 / rate).map_err(bad)?.sample(&mut rng);
             }
 
             if sweep >= self.burn_in {
-                let total: f64 = lambda.iter().sum();
-                for (i, draw) in draws.iter_mut().enumerate() {
-                    draw.push(lambda[i] / total);
+                let total: f64 = active.iter().map(|&i| lambda[i]).sum();
+                for &i in &active {
+                    draws[i].push(lambda[i] / total);
                 }
             }
             progress.update(sweep as u64 + 1);
@@ -204,28 +228,29 @@ impl Ranker for BayesianBradleyTerry {
         progress.finish();
 
         let tail = (1.0 - self.credible) / 2.0;
-        let mut mean = vec![0.0; n];
-        let mut lo = vec![0.0; n];
-        let mut hi = vec![0.0; n];
+        let mut mean = Vec::with_capacity(active.len());
+        let mut lo = Vec::with_capacity(active.len());
+        let mut hi = Vec::with_capacity(active.len());
 
-        for (i, draw) in draws.iter_mut().enumerate() {
-            mean[i] = draw.iter().sum::<f64>() / draw.len() as f64;
+        for &i in &active {
+            let draw = &mut draws[i];
+            mean.push(draw.iter().sum::<f64>() / draw.len() as f64);
             draw.sort_by(f64::total_cmp);
-            lo[i] = quantile(draw, tail);
-            hi[i] = quantile(draw, 1.0 - tail);
+            lo.push(quantile(draw, tail));
+            hi.push(quantile(draw, 1.0 - tail));
         }
+        let names =
+            Interner::from_names(active.iter().map(|&i| data.interner().resolve(i as u32)))?;
 
         Ok(BayesBtModel {
             params: *self,
-            names: data.interner().clone(),
+            names,
             mean,
             lo,
             hi,
         })
     }
 }
-
-use crate::mathx::quantile;
 
 #[cfg(test)]
 mod tests {
@@ -241,6 +266,24 @@ mod tests {
         d.push("a", "c", 9.0);
         d.push("c", "a", 1.0);
         d
+    }
+
+    #[test]
+    fn zero_samples_is_a_typed_error() {
+        let algo = BayesianBradleyTerry {
+            samples: 0,
+            ..Default::default()
+        };
+        assert!(matches!(algo.fit(&lopsided()), Err(Error::InvalidInput(_))));
+    }
+
+    #[test]
+    fn entities_without_rows_are_left_out() {
+        let mut d = lopsided();
+        d.intern("ghost");
+        let with_ghost = BayesianBradleyTerry::default().fit(&d).unwrap();
+        let plain = BayesianBradleyTerry::default().fit(&lopsided()).unwrap();
+        assert_eq!(with_ghost.sorted_scores(), plain.sorted_scores());
     }
 
     #[test]
