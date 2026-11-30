@@ -18,7 +18,9 @@
 //!
 //! Gotchas: initializing η = 1 exactly (the paper's choice for its
 //! alternating optimizer) is a degenerate EM fixed point — initialization
-//! here is the prior mean 10/11. The likelihood is invariant under the
+//! here is the prior mean 10/11. A symmetric prior (mean ½) would start on
+//! a different fixed point, the uninformative saddle, so it starts at ⅔
+//! instead. The likelihood is invariant under the
 //! global relabeling `(s, η) → (−s, 1−η)`; after convergence, if the
 //! vote-weighted mean η is below ½ the fit is flipped to the convention
 //! "annotators are on balance truthful".
@@ -152,6 +154,27 @@ impl RankModel for CrowdBtModel {
     }
 }
 
+impl CrowdBt {
+    /// Reliability every annotator starts EM from: the prior mean, unless
+    /// that mean is ½.
+    ///
+    /// At `η = ½` with equal strengths every vote is exactly as likely
+    /// truthful as flipped, so the E-step returns ½ everywhere and both
+    /// M-steps reproduce their inputs: the start is a saddle the fit never
+    /// leaves, whatever the data. A symmetric prior therefore starts from
+    /// the truthful-leaning side instead, the same side the final sign
+    /// convention picks.
+    fn initial_eta(&self) -> f64 {
+        const TRUTHFUL_LEAN: f64 = 2.0 / 3.0;
+
+        let prior_mean = self.eta_prior_alpha / (self.eta_prior_alpha + self.eta_prior_beta);
+        match (prior_mean - 0.5).abs() < 1e-9 {
+            true => TRUTHFUL_LEAN,
+            false => prior_mean,
+        }
+    }
+}
+
 impl Ranker for CrowdBt {
     type Data = AnnotatedPairsDataset;
     type Model = CrowdBtModel;
@@ -187,7 +210,7 @@ impl Ranker for CrowdBt {
             .collect();
 
         let mut gamma = vec![1.0f64; n];
-        let mut eta = vec![self.eta_prior_alpha / (self.eta_prior_alpha + self.eta_prior_beta); m];
+        let mut eta = vec![self.initial_eta(); m];
         let mut responsibility = vec![0.0f64; votes.len()];
         let mut last_ll = f64::NEG_INFINITY;
 
@@ -338,6 +361,28 @@ mod tests {
             etas["spam"]
         );
         assert!(etas["troll"] < 0.3, "troll detected: {}", etas["troll"]);
+    }
+
+    /// A symmetric reliability prior must still learn from the votes.
+    #[test]
+    fn symmetric_prior_leaves_the_saddle() {
+        for (alpha, beta) in [(1.0, 1.0), (2.0, 2.0)] {
+            let m = CrowdBt {
+                eta_prior_alpha: alpha,
+                eta_prior_beta: beta,
+                ..Default::default()
+            }
+            .fit(&crowd())
+            .unwrap();
+
+            let order: Vec<&str> = m.sorted_scores().into_iter().map(|(n, _)| n).collect();
+            assert_eq!(order, vec!["a", "b", "c"], "prior ({alpha}, {beta})");
+            let etas: std::collections::HashMap<&str, f64> = m.annotators().collect();
+            assert!(
+                etas["good"] > etas["troll"],
+                "prior ({alpha}, {beta}): {etas:?}"
+            );
+        }
     }
 
     /// Likelihood ascent: more EM rounds never lose penalized likelihood.

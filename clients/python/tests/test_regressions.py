@@ -239,3 +239,11 @@ def test_pagerank_damping_is_validated():
     g.push("b", "a", 1.0)
     with pytest.raises(pg.InvalidInputError):
         pg.PageRank(damping=1.5).fit(g)
+
+
+def test_footrule_puts_a_unanimous_loser_last_on_partial_ballots():
+    r = pg.RankingsDataset()
+    r.push_ranking(["a", "b", "c", "d"])
+    for top in ["a", "b", "c", "d"]:
+        r.push_ranking([top, "z"])
+    assert pg.Footrule().fit(r).sorted_scores()[-1][0] == "z"
