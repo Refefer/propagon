@@ -76,6 +76,12 @@ pub struct MovEloModel {
 impl_simple_score_model!(MovEloModel, "elo-mov");
 
 impl MovEloModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &MovElo {
+        &self.params
+    }
+
     fn idx(&mut self, name: &str) -> usize {
         let idx = self.names.intern(name) as usize;
         if idx == self.scores.len() {

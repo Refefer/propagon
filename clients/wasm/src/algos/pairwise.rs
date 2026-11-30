@@ -263,10 +263,15 @@ fn kemeny_build(p: KemenyParams) -> Result<Kemeny, Error> {
     Ok(a)
 }
 fn lsr_build(p: LsrParams) -> Result<Lsr, Error> {
-    let mut a = merge_params!(p, Lsr, scalar { seed }, usize { steps });
+    let mut a = merge_params!(p, Lsr, scalar { seed });
     if let Some(s) = p.estimator {
         a.estimator = unit_enum(&s, "estimator")?;
     }
+    // The step budget is per estimator (walks need far more than power
+    // passes), so an omitted `steps` follows the chosen estimator.
+    a.steps = p
+        .steps
+        .map_or_else(|| a.estimator.default_steps(), |v| v as usize);
     Ok(a)
 }
 fn covariate_bt_build(p: CovariateBtParams) -> Result<CovariateBt, Error> {

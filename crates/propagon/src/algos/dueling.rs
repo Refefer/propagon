@@ -137,6 +137,12 @@ pub struct DuelingModel {
 }
 
 impl DuelingModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &DuelingBandit {
+        &self.params
+    }
+
     /// Number of registered arms.
     pub fn n_arms(&self) -> usize {
         self.names.len()

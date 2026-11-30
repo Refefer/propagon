@@ -47,6 +47,11 @@ impl Ranker for Copeland {
         // Aggregate directed win weight per unordered pair.
         let mut margin: HashMap<(u32, u32), f64> = HashMap::new();
         for (w, l, x) in data.rows() {
+            // A self-comparison carries no preference; keyed as (a, a) it
+            // would otherwise be scored as a pairwise win.
+            if w == l {
+                continue;
+            }
             let (key, sign) = if w < l { ((w, l), 1.0) } else { ((l, w), -1.0) };
             *margin.entry(key).or_default() += sign * f64::from(x);
         }
@@ -91,5 +96,16 @@ mod tests {
         assert_eq!(s["a"], 2.0);
         assert_eq!(s["b"], 0.5);
         assert_eq!(s["c"], 0.5);
+    }
+
+    #[test]
+    fn self_comparisons_score_nothing() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 1.0);
+        d.push("b", "b", 5.0);
+        let m = Copeland::default().fit(&d).unwrap();
+        let s: std::collections::HashMap<_, _> = m.scores().collect();
+        assert_eq!(s["a"], 1.0);
+        assert_eq!(s["b"], 0.0);
     }
 }

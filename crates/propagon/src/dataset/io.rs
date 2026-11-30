@@ -221,6 +221,19 @@ impl PairwiseDataset {
             }
             Ok(())
         })?;
+
+        // A boundary at the end of the data (period closed, nothing pushed
+        // since) sits past the last row, so the per-row check never sees it.
+        while boundaries.peek() == Some(&row_idx) {
+            boundaries.next();
+            out.new_period();
+        }
+
+        if let Some(b) = boundaries.next() {
+            return Err(Error::State(format!(
+                "period boundary {b} does not match any of the {row_idx} rows present"
+            )));
+        }
         Ok(out)
     }
 }
@@ -586,6 +599,61 @@ mod tests {
         d2.push("a", "c", 1.0);
         assert_eq!(d2.n_periods(), 3);
         assert_eq!(d2.interner().get("a"), Some(0));
+    }
+
+    /// A period closed with nothing pushed after it is a boundary past the
+    /// last row; it must survive save → load so appended rows start a new
+    /// period instead of joining the old one.
+    #[test]
+    fn trailing_period_boundary_round_trips() {
+        let mut p = PairwiseDataset::new();
+        p.push("a", "b", 1.0);
+        p.new_period();
+        let mut buf = Vec::new();
+        p.save_jsonl(&mut buf).unwrap();
+        let mut p2 = PairwiseDataset::load_jsonl(buf.as_slice()).unwrap();
+        p2.push("b", "c", 1.0);
+        assert_eq!(p2.n_periods(), 2);
+
+        let mut g = GamesDataset::new();
+        g.push_pair("a", "b", 1.0).unwrap();
+        g.new_period();
+        let mut buf = Vec::new();
+        g.save_jsonl(&mut buf).unwrap();
+        let mut g2 = GamesDataset::load_jsonl(buf.as_slice()).unwrap();
+        g2.push_pair("b", "c", 1.0).unwrap();
+        assert_eq!(g2.n_periods(), 2);
+    }
+
+    /// A boundary pointing past the data means the file is truncated or
+    /// corrupt; loading must say so rather than drop it.
+    #[test]
+    fn out_of_range_period_boundary_is_rejected() {
+        let mut p = PairwiseDataset::new();
+        p.push("a", "b", 1.0);
+        p.new_period();
+        let mut buf = Vec::new();
+        p.save_jsonl(&mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("\"periods\":[1]"), "{text}");
+        let bad = text.replace("\"periods\":[1]", "\"periods\":[7]");
+        assert!(matches!(
+            PairwiseDataset::load_jsonl(bad.as_bytes()),
+            Err(Error::State(_))
+        ));
+
+        let mut g = GamesDataset::new();
+        g.push_pair("a", "b", 1.0).unwrap();
+        g.new_period();
+        let mut buf = Vec::new();
+        g.save_jsonl(&mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("\"periods\":[1]"), "{text}");
+        let bad = text.replace("\"periods\":[1]", "\"periods\":[7]");
+        assert!(matches!(
+            GamesDataset::load_jsonl(bad.as_bytes()),
+            Err(Error::State(_))
+        ));
     }
 
     #[test]
@@ -1179,6 +1247,19 @@ impl GamesDataset {
         // An empty file (header + vocab, no chunks) still carries its vocab.
         if let Some(int) = staged_interner.take() {
             out.set_interner(int);
+        }
+
+        // A boundary at the end of the data (period closed, nothing pushed
+        // since) sits past the last game, so the per-game check never sees it.
+        while boundaries.peek() == Some(&game_idx) {
+            boundaries.next();
+            out.new_period();
+        }
+
+        if let Some(b) = boundaries.next() {
+            return Err(Error::State(format!(
+                "period boundary {b} does not match any of the {game_idx} games present"
+            )));
         }
         Ok(out)
     }

@@ -208,19 +208,43 @@ fn kemeny_insertion_matches_v1_golden() -> TestResult {
 
 #[test]
 fn lsr_power_method_matches_v1_golden() -> TestResult {
+    let data = baseball()?;
     let model = Lsr {
         steps: 20,
         ..Default::default()
     }
-    .fit(&baseball()?)?;
+    .fit(&data)?;
     let want = golden("lsr.out")?;
+
+    // v1 discounted the stationary mass by sqrt(degree); v2 divides by the
+    // full degree (the correct jump-chain correction). The chain itself is
+    // unchanged, so v1's golden maps onto v2 exactly: subtract the missing
+    // half log-degree (degree = half the weighted losses) and re-center.
+    let mut losses: HashMap<&str, f64> = HashMap::new();
+    for (_, l, x) in data.rows() {
+        let name = data.interner().name(l).ok_or("unresolved loser id")?;
+        *losses.entry(name).or_default() += f64::from(x);
+    }
+
+    let half_log_degree = |name: &str| -> Result<f64, String> {
+        let lost = losses
+            .get(name)
+            .ok_or_else(|| format!("no losses for {name}"))?;
+        Ok(0.5 * (lost / 2.0).ln())
+    };
+    let mut shift = 0.0;
+    for name in want.keys() {
+        shift += half_log_degree(name)?;
+    }
+    shift /= want.len() as f64;
 
     let mut checked = 0;
     for (name, score) in model.scores() {
-        let expected = want.get(name).ok_or_else(|| format!("missing {name}"))?[0];
+        let v1 = want.get(name).ok_or_else(|| format!("missing {name}"))?[0];
+        let expected = v1 - half_log_degree(name)? + shift;
         assert!(
             (score - expected).abs() < 2e-3,
-            "{name}: v2 {score} vs v1 {expected}"
+            "{name}: v2 {score} vs degree-corrected v1 {expected}"
         );
         checked += 1;
     }

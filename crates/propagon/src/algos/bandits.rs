@@ -164,6 +164,12 @@ pub struct BanditModel {
 }
 
 impl BanditModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &Bandit {
+        &self.params
+    }
+
     /// Number of arms the model has seen.
     pub fn n_arms(&self) -> usize {
         self.names.len()

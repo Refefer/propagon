@@ -168,6 +168,12 @@ pub struct LinUcbModel {
 }
 
 impl LinUcbModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &LinUcb {
+        &self.params
+    }
+
     /// Number of distinct arms the model has seen.
     pub fn n_arms(&self) -> usize {
         self.names.len()

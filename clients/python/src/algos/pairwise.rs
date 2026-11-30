@@ -352,12 +352,12 @@ custom_batch!(Lsr, "Lsr", RustLsr, LsrModel, PairwiseDataset, {
     #[pyo3(signature = (*, steps=None, estimator=None, seed=None))]
     fn new(steps: Option<usize>, estimator: Option<String>, seed: Option<u64>) -> PyResult<Self> {
         let mut p = RustLsr::default();
-        if let Some(v) = steps {
-            p.steps = v;
-        }
         if let Some(s) = estimator {
             p.estimator = unit_enum(&s, "estimator", "power-method, monte-carlo")?;
         }
+        // The step budget is per estimator (walks need far more than power
+        // passes), so an omitted `steps` follows the chosen estimator.
+        p.steps = steps.unwrap_or_else(|| p.estimator.default_steps());
         if let Some(v) = seed {
             p.seed = v;
         }

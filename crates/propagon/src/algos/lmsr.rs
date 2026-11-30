@@ -54,6 +54,12 @@ pub struct LmsrModel {
 }
 
 impl LmsrModel {
+    /// The parameters this model was built with (what a resumed update
+    /// must run under).
+    pub fn params(&self) -> &Lmsr {
+        &self.params
+    }
+
     fn scaled(&self) -> Vec<f64> {
         self.q.iter().map(|&qi| qi / self.params.b).collect()
     }
