@@ -34,7 +34,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::{ScoreLine, from_score_lines, score_lines};
+use crate::algos::common::{ScoreLine, from_score_lines, max_relative_change, score_lines};
 use crate::dataset::{GameOutcome, GamesDataset};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -74,7 +74,7 @@ pub struct GeneralizedBt {
     pub home: HomeAdvantage,
     /// Maximum cyclic sweeps.
     pub iterations: usize,
-    /// Early exit when `mean |Δπ| + |Δtie| + |Δγ|` drops below this.
+    /// Early exit when `max relative Δπ + |Δtie| + |Δγ|` drops below this.
     pub tolerance: f64,
 }
 
@@ -378,12 +378,7 @@ impl Ranker for GeneralizedBt {
             let total: f64 = next.iter().sum();
             next.iter_mut().for_each(|v| *v /= total);
 
-            let d_pi = pi
-                .iter()
-                .zip(&next)
-                .map(|(a, b)| (a - b).abs())
-                .sum::<f64>()
-                / n as f64;
+            let d_pi = max_relative_change(pi.iter().copied().zip(next.iter().copied()));
             pi = next;
 
             let new_tie = match self.ties {

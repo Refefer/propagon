@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::algos::bt_mm::{Section, SectionKind};
+use crate::algos::common::max_relative_change;
 use crate::dataset::RankingsDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -31,7 +32,8 @@ use crate::traits::{FitOptions, RankModel, Ranker};
 pub struct PlackettLuce {
     /// Maximum MM sweeps (Hunter's NASCAR fit needed ~26).
     pub iterations: usize,
-    /// Mean-absolute-change stopping rule (Hunter used ‖Δγ‖ < 1e-9).
+    /// Stop when the largest relative strength change in a sweep drops
+    /// below this.
     pub tolerance: f64,
 }
 
@@ -46,7 +48,7 @@ impl Default for PlackettLuce {
 
 impl PlackettLuce {
     /// One MM pass over `ballots` (component-local ids), updating `gamma`
-    /// in place; returns the mean absolute change.
+    /// in place; returns the largest relative change.
     fn mm_sweep(ballots: &[Vec<usize>], w: &[f64], gamma: &mut [f64]) -> f64 {
         let mut denom = vec![0.0; gamma.len()];
         let mut suffix: Vec<f64> = Vec::new();
@@ -75,12 +77,7 @@ impl PlackettLuce {
         let total: f64 = next.iter().sum();
         next.iter_mut().for_each(|g| *g /= total);
 
-        let change = gamma
-            .iter()
-            .zip(&next)
-            .map(|(a, b)| (a - b).abs())
-            .sum::<f64>()
-            / gamma.len() as f64;
+        let change = max_relative_change(gamma.iter().copied().zip(next.iter().copied()));
         gamma.copy_from_slice(&next);
         change
     }

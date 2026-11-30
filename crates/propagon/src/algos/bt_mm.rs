@@ -18,6 +18,7 @@ use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::max_relative_change;
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -29,7 +30,8 @@ use crate::traits::{FitOptions, RankModel, Ranker};
 pub struct BradleyTerryMM {
     /// Maximum MM sweeps.
     pub iterations: usize,
-    /// Early-exit when the mean absolute policy change drops below this.
+    /// Early-exit when the largest relative strength change in a sweep
+    /// drops below this.
     pub tolerance: f64,
     /// Components smaller than this are skipped.
     pub min_graph_size: usize,
@@ -408,11 +410,7 @@ fn mm_fit(
             *v /= total;
         }
 
-        let err = ids
-            .iter()
-            .map(|id| (policy[id] - new_policy[id]).abs())
-            .sum::<f64>()
-            / ids.len() as f64;
+        let err = max_relative_change(ids.iter().map(|id| (policy[id], new_policy[id])));
         progress.update(iter as u64 + 1);
         if iter % 10 == 0 {
             progress.message(&format!("error {err:0.3e}"));
@@ -679,5 +677,39 @@ mod tests {
         let mut buf2 = Vec::new();
         m2.save_jsonl(&mut buf2).unwrap();
         assert_eq!(buf, buf2);
+    }
+
+    /// Strengths shrink like `1/n`, so the stopping rule must be relative:
+    /// an absolute threshold stops a large fit while the log-strengths are
+    /// still far off. Expected-count data makes the true strengths the
+    /// exact MLE, so the fitted log-ratios can be checked directly.
+    #[test]
+    fn large_fits_converge_on_the_log_scale() {
+        let n = 250usize;
+        let strength = |i: usize| 1.0 + (i % 7) as f64;
+        let mut d = PairwiseDataset::new();
+
+        for i in 0..n {
+            for step in [1, 2, 5] {
+                let j = (i + step) % n;
+                let p = strength(i) / (strength(i) + strength(j));
+                d.push(&i.to_string(), &j.to_string(), (10.0 * p) as f32);
+                d.push(&j.to_string(), &i.to_string(), (10.0 * (1.0 - p)) as f32);
+            }
+        }
+
+        let m = BradleyTerryMM::default().fit(&d).unwrap();
+        let ranked = &m.sections()[0];
+        assert_eq!(ranked.entries.len(), n);
+
+        let fitted: HashMap<usize, f64> = ranked
+            .entries
+            .iter()
+            .map(|&(id, s)| (m.name(id).unwrap().parse().unwrap(), s))
+            .collect();
+        let worst = (0..n)
+            .map(|i| ((fitted[&i] / fitted[&0]).ln() - (strength(i) / strength(0)).ln()).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-2, "worst log-ratio error {worst}");
     }
 }

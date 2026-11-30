@@ -1,11 +1,35 @@
-//! Shared plumbing for model types: the `{id, score}` line format and a
+//! Shared plumbing for model types: the `{id, score}` line format, a
 //! macro implementing [`RankModel`](crate::RankModel) for models whose entire
-//! state is one `f64` per entity.
+//! state is one `f64` per entity, and the convergence statistic shared by
+//! the MM-family fitters.
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::interner::Interner;
+
+/// Largest relative change between two strength vectors, given as
+/// `(old, new)` pairs: `max |new − old| / max(old, new)`.
+///
+/// The stopping statistic for the MM-family fitters. Strengths are
+/// normalized to sum to 1, so they shrink like `1/n`; an absolute change
+/// threshold therefore gets looser as the problem grows and stops large fits
+/// far from the optimum. The relative change is scale-free and bounds the
+/// movement of every log-strength, which is what scores are compared on.
+/// A pair that is zero on both sides (an entity pinned at zero) contributes
+/// no change.
+pub(crate) fn max_relative_change(pairs: impl Iterator<Item = (f64, f64)>) -> f64 {
+    pairs
+        .map(|(old, new)| {
+            let scale = old.max(new);
+            if scale > 0.0 {
+                (new - old).abs() / scale
+            } else {
+                0.0
+            }
+        })
+        .fold(0.0, f64::max)
+}
 
 /// One entity line in a simple score model file.
 #[derive(Debug, Serialize, Deserialize)]

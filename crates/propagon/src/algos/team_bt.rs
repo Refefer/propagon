@@ -21,7 +21,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, max_relative_change};
 use crate::dataset::{GameOutcome, GamesDataset, TiePolicy};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -45,7 +45,8 @@ pub struct TeamBradleyTerry {
     pub aggregate: TeamAggregate,
     /// Maximum fixed-point sweeps.
     pub iterations: usize,
-    /// Early exit when the mean absolute strength change drops below this.
+    /// Early exit when the largest relative strength change in a sweep
+    /// drops below this.
     pub tolerance: f64,
     /// What to do with tied games (`HalfWin` = half a win each way).
     pub ties: TiePolicy,
@@ -221,12 +222,7 @@ impl Ranker for TeamBradleyTerry {
             let total: f64 = next.iter().sum();
             next.iter_mut().for_each(|v| *v /= total);
 
-            let err = pi
-                .iter()
-                .zip(&next)
-                .map(|(a, b)| (a - b).abs())
-                .sum::<f64>()
-                / n as f64;
+            let err = max_relative_change(pi.iter().copied().zip(next.iter().copied()));
             pi = next;
             progress.update(iter as u64 + 1);
 
