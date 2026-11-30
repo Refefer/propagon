@@ -154,3 +154,16 @@ def test_lsr_settles_on_a_bipartite_schedule():
     odd = pg.Lsr(steps=301).fit(d).scores()
     even = pg.Lsr(steps=302).fit(d).scores()
     assert odd == pytest.approx(even, abs=1e-9)
+
+
+def test_portfolio_kelly_reaches_the_optimum_near_the_cap():
+    # Three strong bets want nearly the whole bankroll; the solver used to
+    # stall at 0.3233 each after hitting the cap.
+    stakes = pg.portfolio_kelly([(0.9, 2.0)] * 3)
+    assert stakes == pytest.approx([0.33279] * 3, abs=1e-5)
+    assert sum(stakes) < 1.0
+
+
+def test_portfolio_kelly_sizes_risky_bets_against_a_sure_one():
+    stakes = pg.portfolio_kelly([(1.0, 0.5), (0.6, 3.0), (0.4, 1.0)])
+    assert stakes == pytest.approx([0.64, 0.36, 0.0], abs=1e-9)
