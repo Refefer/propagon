@@ -373,7 +373,13 @@ fn mm_fit(
     let mut policy: HashMap<u32, f64> = HashMap::new();
     let mut new_policy: HashMap<u32, f64> = ids
         .iter()
-        .map(|&id| (id, warm_score(id).unwrap_or(uniform)))
+        .map(|&id| {
+            // Zero is a fixed point of the MM update, so a zero (or
+            // otherwise unusable) seed would pin the entity there whatever
+            // it has won since; such seeds start from uniform instead.
+            let seed = warm_score(id).filter(|s| s.is_finite() && *s > 0.0);
+            (id, seed.unwrap_or(uniform))
+        })
         .collect();
     // Sum in sorted-id order: HashMap iteration order varies per instance
     // (and per thread), and float accumulation order changes the last ulp.
@@ -711,5 +717,49 @@ mod tests {
             .map(|i| ((fitted[&i] / fitted[&0]).ln() - (strength(i) / strength(0)).ln()).abs())
             .fold(0.0, f64::max);
         assert!(worst < 1e-2, "worst log-ratio error {worst}");
+    }
+
+    /// An entity that was winless inside a ranked section carries strength
+    /// 0; warm-starting from it must not pin it at 0 once it starts winning.
+    #[test]
+    fn warm_start_from_zero_strength_is_not_pinned() {
+        let algo = BradleyTerryMM {
+            remove_total_losers: false,
+            ..Default::default()
+        };
+        let mut first = chain();
+        first.push("a", "x", 1.0);
+        first.push("a", "y", 1.0);
+        let init = algo.fit(&first).unwrap();
+
+        let mut later = chain();
+        for _ in 0..3 {
+            later.push("x", "y", 1.0);
+            later.push("y", "x", 1.0);
+            later.push("x", "a", 1.0);
+            later.push("a", "x", 1.0);
+            later.push("y", "a", 1.0);
+            later.push("a", "y", 1.0);
+        }
+        let cold = algo.fit(&later).unwrap();
+        let warm = algo.fit_warm(&later, &init).unwrap();
+
+        let by_name = |m: &BtmMmModel| -> HashMap<String, f64> {
+            m.sections()[0]
+                .entries
+                .iter()
+                .map(|&(id, s)| (m.name(id).unwrap().to_string(), s))
+                .collect()
+        };
+        let (c, w) = (by_name(&cold), by_name(&warm));
+        for name in ["a", "b", "c", "x", "y"] {
+            assert!(w[name] > 0.0, "{name} pinned at {}", w[name]);
+            assert!(
+                (w[name].ln() - c[name].ln()).abs() < 1e-3,
+                "{name}: warm {} vs cold {}",
+                w[name],
+                c[name]
+            );
+        }
     }
 }
