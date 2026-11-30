@@ -290,15 +290,12 @@ fn covariate_bt_build(p: CovariateBtParams) -> Result<CovariateBt, Error> {
     }
     Ok(a)
 }
-fn win_rate_build(p: WinRateParams) -> WinRate {
+fn win_rate_build(p: WinRateParams) -> Result<WinRate, Error> {
     let mut a = WinRate::default();
-    // A bad confidence level silently keeps the default (init cannot fail).
-    if let Some(s) = p.confidence
-        && let Ok(c) = unit_enum(&s, "confidence")
-    {
-        a.confidence = c;
+    if let Some(s) = p.confidence {
+        a.confidence = unit_enum(&s, "confidence")?;
     }
-    a
+    Ok(a)
 }
 fn dueling_build(p: DuelingBanditParams) -> DuelingBandit {
     let mut a = DuelingBandit::default();
@@ -614,7 +611,7 @@ impl Guest for Component {
         load_covariate_bt,
         covariate_bt_build
     );
-    online_algo!(
+    online_algo_checked!(
         WinRateModel,
         WinRateMod,
         CoreWinRate,

@@ -95,6 +95,11 @@ describe("phase-3 pairwise coverage", () => {
     db.update(roundRobin());
     expect(db.sortedScores().length).toBeGreaterThan(0);
   });
+
+  it("WinRate rejects an unknown confidence level instead of using the default", () => {
+    expect(() => pairwise.initWinRate({ confidence: "p99" })).toThrow();
+    expect(() => pairwise.fitWinRate({ confidence: "p99" }, roundRobin())).toThrow();
+  });
 });
 
 describe("phase-3 graph coverage", () => {
