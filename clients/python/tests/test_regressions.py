@@ -1,0 +1,122 @@
+"""Regression checks for core fixes, exercised through the Python surface.
+
+Each test pins a defect that once returned a wrong answer (or panicked)
+without raising, so the binding is known to carry the corrected behavior.
+"""
+
+import json
+import math
+
+import pytest
+
+import propagon as pg
+
+
+def _params(model):
+    return json.loads(model.save_state().splitlines()[0])["params"]
+
+
+def test_lsr_recovers_head_to_head_strength_ratio():
+    d = pg.PairwiseDataset()
+    d.push("a", "b", 3.0)
+    d.push("b", "a", 1.0)
+    s = pg.Lsr().fit(d).scores()
+    assert s["a"] - s["b"] == pytest.approx(math.log(3), abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("estimator", "steps"), [("power-method", 10), ("monte-carlo", 1000)]
+)
+def test_lsr_default_steps_follow_the_estimator(estimator, steps):
+    d = pg.PairwiseDataset()
+    d.push("a", "b", 1.0)
+    d.push("b", "a", 1.0)
+    assert _params(pg.Lsr(estimator=estimator).fit(d))["steps"] == steps
+    assert _params(pg.Lsr(estimator=estimator, steps=7).fit(d))["steps"] == 7
+
+
+def test_zero_budgets_are_invalid_input():
+    d = pg.PairwiseDataset()
+    d.push("a", "b", 1.0)
+    with pytest.raises(pg.InvalidInputError):
+        pg.Lsr(steps=0).fit(d)
+    with pytest.raises(pg.InvalidInputError):
+        pg.Kemeny(passes=pg.KemenyPasses.fixed(0)).fit(d)
+
+
+def test_fractional_weights_are_not_truncated():
+    d = pg.PairwiseDataset()
+    d.push("best", "mid", 0.5)
+    d.push("mid", "low", 0.5)
+    d.push("best", "low", 0.5)
+    d.push("low", "best", 0.25)
+
+    kemeny = pg.Kemeny(min_obs=0).fit(d).sorted_scores()
+    assert [name for name, _ in kemeny] == ["best", "mid", "low"]
+
+    es_rum = pg.EsRum(passes=20, min_obs=0).fit(d).sorted_scores()
+    assert len(es_rum) == 3
+    assert es_rum[0][0] == "best"
+    assert all(math.isfinite(v) for _, v in es_rum)
+
+
+def test_copeland_ignores_self_comparisons():
+    d = pg.PairwiseDataset()
+    d.push("a", "b", 1.0)
+    d.push("b", "b", 5.0)
+    assert pg.Copeland().fit(d).scores() == {"a": 1.0, "b": 0.0}
+
+
+def test_log_pool_skip_pools_over_quoting_sources():
+    d = pg.ForecastDataset()
+    d.push_source("s1", [("a", 0.5), ("b", 0.45), ("c", 0.05)])
+    d.push_source("s2", [("a", 0.5), ("b", 0.5)])
+    s = pg.OpinionPool(kind="logarithmic", missing="skip").fit(d).scores()
+    assert s["c"] < s["b"] < s["a"]
+    assert sum(s.values()) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("alpha", [1.0, 1.01])
+def test_katz_slow_divergence_raises(alpha):
+    g = pg.GraphDataset()
+    g.push("a", "b", 1.0)
+    g.push("b", "a", 1.0)
+    with pytest.raises(pg.NumericError):
+        pg.Katz(alpha=alpha).fit(g)
+
+
+def _rps():
+    d = pg.GamesDataset()
+    for x, y in [("a", "b"), ("b", "c"), ("c", "a")]:
+        d.push_pair(x, y, 4.0)
+        d.push_pair(y, x, 1.0)
+    return d
+
+
+def test_melo_learns_cyclic_win_rates():
+    algo = pg.MElo(
+        k=1, lr_rating=0.01, lr_vector=0.01, initial_rating=0.0, init_scale=0.5, seed=2018
+    )
+    m = algo.init()
+    d = _rps()
+    for _ in range(3000):
+        algo.update(m, d)
+
+    rows = {r["id"]: r for r in map(json.loads, m.save_state().splitlines()[1:])}
+
+    def p(a, b):
+        ra, rb = rows[a], rows[b]
+        logit = ra["s"] - rb["s"] + ra["c"][0] * rb["c"][1] - ra["c"][1] * rb["c"][0]
+        return 1.0 / (1.0 + math.exp(-logit))
+
+    # Each edge of the cycle is won 4 times out of 5.
+    for a, b in [("a", "b"), ("b", "c"), ("c", "a")]:
+        assert p(a, b) == pytest.approx(0.8, abs=0.02)
+
+
+def test_melo_k_mismatch_raises_instead_of_panicking():
+    d = _rps()
+    built = pg.MElo(k=1)
+    m = built.fit(d)
+    with pytest.raises(pg.ParamMismatchError):
+        pg.MElo(k=2).update(m, d)
