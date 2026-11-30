@@ -17,7 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::{self, ScoreCountLine};
+use crate::algos::common::{self, ScoreCountLine, require_same_params};
 use crate::dataset::TrajectoriesDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -146,7 +146,10 @@ impl OnlineRanker for TdValue {
         data: &TrajectoriesDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        // Validate first: NaN parameters never compare equal, and "invalid"
+        // is the more useful thing to say about them than "mismatched".
         self.validate()?;
+        require_same_params(&model.params, self)?;
 
         for _ in 0..self.passes {
             for (states, rewards) in data.episodes() {

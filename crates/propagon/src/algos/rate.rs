@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_same_params;
 use crate::dataset::PairwiseDataset;
 use crate::error::Result;
 use crate::interner::Interner;
@@ -155,6 +156,7 @@ impl OnlineRanker for WinRate {
         data: &PairwiseDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        require_same_params(&model.params, self)?;
         for (w, l, x) in data.rows() {
             // Resolve through names: id spaces differ across datasets.
             for (id, won) in [(w, true), (l, false)] {

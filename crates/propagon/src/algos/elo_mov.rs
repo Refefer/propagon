@@ -18,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, require_same_params};
 use crate::dataset::{GameOutcome, GamesDataset};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -109,6 +109,7 @@ impl OnlineRanker for MovElo {
         data: &GamesDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        require_same_params(&model.params, self)?;
         for (g, view) in data.games().enumerate() {
             let (&[a], &[b]) = (view.side1, view.side2) else {
                 return Err(Error::InvalidInput(format!(

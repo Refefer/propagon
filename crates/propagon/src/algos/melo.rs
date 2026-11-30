@@ -29,6 +29,7 @@ use rand_distr::{Distribution, Normal};
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_same_params;
 use crate::dataset::{GameOutcome, GamesDataset};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -259,14 +260,9 @@ impl OnlineRanker for MElo {
         data: &GamesDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
-        // Every stored vector has the model's width; a different `k` here
-        // would index past (or short of) them.
-        if model.params.k != self.k {
-            return Err(Error::ParamMismatch(format!(
-                "model was built with k = {}, updater has k = {}",
-                model.params.k, self.k
-            )));
-        }
+        // Among other things every stored vector has the model's width; a
+        // different `k` here would index past (or short of) them.
+        require_same_params(&model.params, self)?;
 
         let init = Normal::new(0.0, self.init_scale).map_err(|e| {
             Error::InvalidInput(format!(
@@ -531,7 +527,9 @@ mod tests {
         let mut before = frozen.init();
         frozen.update(&mut before, &seed_games).unwrap();
 
-        let mut after = before.clone();
+        // Same seed, so the learning run starts from the identical init the
+        // frozen run recorded (a model only updates under its own params).
+        let mut after = algo.init();
         algo.update(&mut after, &seed_games).unwrap();
 
         let base = omega_form(before.cvec(0), before.cvec(1));

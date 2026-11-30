@@ -17,6 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_same_params;
 use crate::dataset::MarketDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -145,6 +146,7 @@ impl OnlineRanker for Lmsr {
         data: &MarketDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        require_same_params(&model.params, self)?;
         if !self.b.is_finite() || self.b <= 0.0 {
             return Err(Error::InvalidInput(format!(
                 "lmsr: liquidity b must be positive, got {}",

@@ -44,6 +44,7 @@ use rand_distr::{Beta, Distribution};
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_same_params;
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -525,6 +526,7 @@ impl OnlineRanker for DuelingBandit {
         data: &PairwiseDataset,
         _opts: &FitOptions<'_>,
     ) -> Result<()> {
+        require_same_params(&model.params, self)?;
         // Fold into a staged copy and commit only on success: a row that
         // fails mid-batch must not leave the earlier rows applied, or a
         // retry of the corrected batch would count them twice.
