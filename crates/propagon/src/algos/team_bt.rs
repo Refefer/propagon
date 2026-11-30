@@ -6,13 +6,18 @@
 //! product `s_T = Π_{i∈T} π_i` — and `P(T₁ ≻ T₂) = s_T₁ / (s_T₁ + s_T₂)`.
 //! Fitting iterates the stationarity fixed point of the log-likelihood
 //! (HWL's updates), Jacobi-style for determinism, normalizing `Σπ = 1` each
-//! sweep. On singleton teams both aggregates reduce exactly to Hunter's
+//! sweep wherever the model is scale-free (see the gotchas). On singleton teams both aggregates reduce exactly to Hunter's
 //! plain Bradley-Terry MM.
 //!
 //! Assumes the team analogue of Ford's condition: every player must appear
 //! at least once on a non-winning side and once on a non-losing side, else
 //! their MLE diverges to 0/∞ — checked up front, offenders surface as
 //! [`Error::Numeric`]. Half-win ties count both ways for this check.
+//!
+//! Gotcha: the product model is only scale-free when every game has
+//! equal-sized sides. With a 2v1 game the overall scale changes the win
+//! probability, so strengths are then left as fitted rather than normalized
+//! to sum to 1.
 //!
 //! Gotcha: ties follow [`TiePolicy`] — `Error` (default) rejects, `Discard`
 //! drops, `HalfWin` splits the game into two half-weight wins. Players seen
@@ -175,7 +180,19 @@ impl Ranker for TeamBradleyTerry {
         let progress = opts.progress;
         progress.start("team-bt sweeps", Some(self.iterations as u64));
 
+        // Whether multiplying every strength by one constant leaves every
+        // game probability unchanged. Always true for the additive model;
+        // for the product model only when each game pits equal-sized sides
+        // (a 2v1 game scales as c² against c). Where it holds, the scale is
+        // a free choice and Σπ = 1 pins it; where it does not, the scale is
+        // part of the fit and renormalizing would move off the optimum.
+        let scale_free = match self.aggregate {
+            TeamAggregate::Additive => true,
+            TeamAggregate::Product => games.iter().all(|g| g.win.len() == g.lose.len()),
+        };
+
         let mut pi = vec![1.0 / n as f64; n];
+
         for iter in 0..self.iterations {
             // Stationarity fixed point, all entities from the previous sweep:
             //   additive: π_i ← π_i · (Σ_{i wins} w/s_win) / (Σ_{i plays} w/(s₁+s₂))
@@ -222,8 +239,11 @@ impl Ranker for TeamBradleyTerry {
                     TeamAggregate::Product => num[i] / den[i],
                 })
                 .collect();
-            let total: f64 = next.iter().sum();
-            next.iter_mut().for_each(|v| *v /= total);
+
+            if scale_free {
+                let total: f64 = next.iter().sum();
+                next.iter_mut().for_each(|v| *v /= total);
+            }
 
             let err = max_relative_change(pi.iter().copied().zip(next.iter().copied()));
             pi = next;
@@ -254,7 +274,9 @@ impl Ranker for TeamBradleyTerry {
     }
 }
 
-/// Fitted player strengths (normalized to sum to 1; higher is better).
+/// Fitted player strengths (higher is better). Normalized to sum to 1,
+/// except under [`TeamAggregate::Product`] with unequal-sized sides, where
+/// the overall scale is determined by the data and is left as fitted.
 #[derive(Debug, Clone)]
 pub struct TeamBtModel {
     params: TeamBradleyTerry,
@@ -467,5 +489,57 @@ mod tests {
         let mut buf2 = Vec::new();
         m2.save_jsonl(&mut buf2).unwrap();
         assert_eq!(buf, buf2);
+    }
+
+    /// With unequal-sized sides the product model is not scale-free, so the
+    /// fit must reproduce the win rates of exact expected-count data — the
+    /// check that fails if strengths are renormalized between sweeps.
+    #[test]
+    fn product_recovers_rates_with_unequal_sides() {
+        let truth: std::collections::HashMap<&str, f64> =
+            [("a", 2.0), ("b", 1.0), ("c", 1.5), ("d", 0.5)].into();
+        let strength = |side: &[&str]| -> f64 { side.iter().map(|p| truth[p]).product() };
+        let fixtures: [(&[&str], &[&str]); 6] = [
+            (&["a", "b"], &["c"]),
+            (&["a"], &["b"]),
+            (&["c", "d"], &["a"]),
+            (&["b"], &["d"]),
+            (&["a", "d"], &["b", "c"]),
+            (&["c"], &["d"]),
+        ];
+
+        let mut d = GamesDataset::new();
+        for (s1, s2) in fixtures {
+            let p = strength(s1) / (strength(s1) + strength(s2));
+            d.push_game(s1, s2, GameOutcome::Side1Win(1.0), (100.0 * p) as f32)
+                .unwrap();
+            d.push_game(
+                s1,
+                s2,
+                GameOutcome::Side2Win(1.0),
+                (100.0 * (1.0 - p)) as f32,
+            )
+            .unwrap();
+        }
+
+        let m = TeamBradleyTerry {
+            aggregate: TeamAggregate::Product,
+            iterations: 100_000,
+            tolerance: 1e-13,
+            ..TeamBradleyTerry::default()
+        }
+        .fit(&d)
+        .unwrap();
+        let s = scores_of(&m);
+        let fitted = |side: &[&str]| -> f64 { side.iter().map(|p| s[*p]).product() };
+
+        for (s1, s2) in fixtures {
+            let want = strength(s1) / (strength(s1) + strength(s2));
+            let got = fitted(s1) / (fitted(s1) + fitted(s2));
+            assert!(
+                (got - want).abs() < 1e-4,
+                "{s1:?} vs {s2:?}: {got} vs {want}"
+            );
+        }
     }
 }
