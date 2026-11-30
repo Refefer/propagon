@@ -120,3 +120,37 @@ def test_melo_k_mismatch_raises_instead_of_panicking():
     m = built.fit(d)
     with pytest.raises(pg.ParamMismatchError):
         pg.MElo(k=2).update(m, d)
+
+
+def test_single_scale_fitters_reject_disconnected_data():
+    d = pg.PairwiseDataset()
+    for w, l in [("a", "b"), ("b", "a"), ("x", "y"), ("y", "x")]:
+        d.push(w, l, 1.0)
+    for algo in (pg.Massey(), pg.HodgeRank(), pg.ILsr(), pg.ThurstoneMosteller()):
+        with pytest.raises(pg.NumericError, match="disconnected"):
+            algo.fit(d)
+
+
+def test_failed_update_leaves_the_model_untouched():
+    algo = pg.Glicko2()
+    seed = pg.GamesDataset()
+    seed.push_pair("a", "b")
+    m = algo.fit(seed)
+    before = m.save_state()
+
+    bad = pg.GamesDataset()
+    bad.push_pair("b", "a")
+    bad.new_period()
+    bad.push_game(["a", "b"], ["c"], pg.GameOutcome.side1_win())
+    with pytest.raises(pg.InvalidInputError):
+        algo.update(m, bad)
+    assert m.save_state() == before
+
+
+def test_lsr_settles_on_a_bipartite_schedule():
+    d = pg.PairwiseDataset()
+    d.push("a", "b", 3.0)
+    d.push("b", "a", 1.0)
+    odd = pg.Lsr(steps=301).fit(d).scores()
+    even = pg.Lsr(steps=302).fit(d).scores()
+    assert odd == pytest.approx(even, abs=1e-9)

@@ -14,13 +14,13 @@
 //! data.
 //!
 //! Assumes a connected comparison graph (disconnected groups share no
-//! scale; the solver surfaces this as a convergence error). For
+//! scale and are rejected up front). For
 //! [`HodgeFlow::MeanMargin`] the row weight is read as a margin; for the
 //! other flows it is a win weight.
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::{ScoreLine, from_score_lines, score_lines};
+use crate::algos::common::{ScoreLine, from_score_lines, require_connected, score_lines};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -136,6 +136,11 @@ impl Ranker for HodgeRank {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_connected(
+            data.n_entities(),
+            data.rows().map(|(w, l, _)| (w, l)),
+            "hodge-rank",
+        )?;
 
         let n = data.n_entities();
 

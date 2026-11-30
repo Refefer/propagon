@@ -10,11 +10,11 @@
 //! Assumes the row weight **is the margin of victory** (a zero margin is
 //! a tie — the rating gap should be ≈ 0; negative margins are
 //! rejected). Requires a connected schedule — disconnected groups have no
-//! common scale, surfaced as a solver error rather than silently bridged.
+//! common scale, and are rejected up front rather than silently bridged.
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, require_connected};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -57,6 +57,11 @@ impl Ranker for Massey {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_connected(
+            data.n_entities(),
+            data.rows().map(|(w, l, _)| (w, l)),
+            "massey",
+        )?;
 
         let n = data.n_entities();
         let mut m = SparseSymmetric::new(n);

@@ -21,7 +21,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::{impl_simple_score_model, max_relative_change};
+use crate::algos::common::{
+    game_links, impl_simple_score_model, max_relative_change, require_connected,
+};
 use crate::dataset::{GameOutcome, GamesDataset, TiePolicy};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -165,6 +167,7 @@ impl Ranker for TeamBradleyTerry {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
+        require_connected(data.n_entities(), game_links(data), "team-bt")?;
         let games = self.decide(data)?;
         Self::check_ford(&games, data.interner())?;
 
