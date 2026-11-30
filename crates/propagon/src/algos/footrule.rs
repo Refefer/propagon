@@ -12,9 +12,12 @@
 //! [Dwork et al. 2001] — a guarantee where Kemeny's heuristics have none.
 //!
 //! Assumes ballots are orderings over a shared item universe; they need not
-//! be complete. Partial ballots use the **induced** footrule objective: a
-//! ballot charges displacement only for the items it actually ranks, so items
-//! it never saw sit wherever the remaining evidence is cheapest. Fully
+//! be complete. Partial ballots use the **scaled** footrule of Dwork et al.:
+//! a ballot of `k` items is stretched over the whole consensus, so its rank
+//! `r` stands for position `r·(n−1)/(k−1)` — its first item pulls toward the
+//! top and its last toward the bottom, not toward position `k−1` of `n`. A
+//! ballot charges displacement only for the items it actually ranks, so
+//! items it never saw sit wherever the remaining evidence is cheapest. Fully
 //! deterministic — no RNG, and matching ties break toward lower position
 //! indices.
 //!
@@ -34,6 +37,12 @@ use crate::traits::{FitOptions, RankModel, Ranker};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Footrule {}
 
+/// Fixed-point denominator for scaled ballot positions: fine enough that
+/// rounding a stretched rank cannot reorder two distinct costs at any
+/// realistic size, small enough that `n²` cells of summed costs stay far
+/// inside `i64`.
+const COST_SCALE: i64 = 1 << 20;
+
 impl Ranker for Footrule {
     type Data = RankingsDataset;
     type Model = FootruleModel;
@@ -45,20 +54,26 @@ impl Ranker for Footrule {
 
         let n = data.n_entities();
 
-        // cost[i][p] = Σ_{ballots b ∋ i} |rank_b(i) − p|; ballot ranks and
-        // positions are small integers, so i64 sums are exact — no float
-        // tie ambiguity inside the matching.
+        // cost[i][p] = Σ_{ballots b ∋ i} |scaled_rank_b(i) − p|, held in
+        // fixed point (units of 1/COST_SCALE positions) so the matching
+        // still compares exact integers — no float tie ambiguity. Complete
+        // ballots scale by exactly 1, so their costs are whole positions.
         let mut cost = vec![vec![0i64; n]; n];
 
         for ballot in data.rankings() {
+            // push_ranking guarantees at least two items per ballot.
+            let stretch = (n as i64 - 1, ballot.len() as i64 - 1);
+
             for (rank, &item) in ballot.iter().enumerate() {
+                let scaled = (rank as i64 * stretch.0 * COST_SCALE + stretch.1 / 2) / stretch.1;
                 for (pos, cell) in cost[item as usize].iter_mut().enumerate() {
-                    *cell += rank.abs_diff(pos) as i64;
+                    *cell += (scaled - pos as i64 * COST_SCALE).abs();
                 }
             }
         }
 
         let (position_of, total) = solve_assignment(&cost);
+        let total = (total + COST_SCALE / 2) / COST_SCALE;
 
         // Invert item → position into a best-first order.
         let mut order = vec![0u32; n];
@@ -197,7 +212,8 @@ pub struct FootruleModel {
     names: Interner,
     /// Entity ids best-first.
     order: Vec<u32>,
-    /// Total induced footrule distance achieved by the matching.
+    /// Total scaled footrule distance achieved by the matching, in whole
+    /// positions (rounded when partial ballots make it fractional).
     cost: u64,
 }
 
@@ -207,8 +223,9 @@ impl FootruleModel {
         self.order.iter().map(|&id| self.names.resolve(id))
     }
 
-    /// Total induced footrule distance of the consensus — the exact
-    /// optimum of the matching objective.
+    /// Total scaled footrule distance of the consensus — the optimum of the
+    /// matching objective, exact for complete ballots and rounded to whole
+    /// positions when partial ballots make it fractional.
     pub fn cost(&self) -> u64 {
         self.cost
     }
@@ -273,15 +290,19 @@ mod tests {
         d
     }
 
-    /// Induced footrule cost of an assignment (`position_of[item id]`).
+    /// Scaled footrule cost of an assignment (`position_of[item id]`),
+    /// computed independently of the fitter in floating point and rounded
+    /// to whole positions the way the model reports it.
     fn induced_cost(d: &RankingsDataset, position_of: &[usize]) -> u64 {
-        let mut total = 0u64;
+        let n = d.n_entities() as f64;
+        let mut sum = 0.0f64;
         for ballot in d.rankings() {
+            let stretch = (n - 1.0) / (ballot.len() as f64 - 1.0);
             for (rank, &item) in ballot.iter().enumerate() {
-                total += rank.abs_diff(position_of[item as usize]) as u64;
+                sum += (rank as f64 * stretch - position_of[item as usize] as f64).abs();
             }
         }
-        total
+        sum.round() as u64
     }
 
     /// Exhaustive oracle: minimum induced cost over all n! assignments,
@@ -318,6 +339,20 @@ mod tests {
             position_of[d.interner().get(name).unwrap() as usize] = pos;
         }
         position_of
+    }
+
+    /// Five-item universe, but `z` only ever appears last on two-item
+    /// ballots. Read literally its rank is 1 of 0..=4, which would park a
+    /// unanimous loser mid-table; stretched, it belongs at the bottom.
+    #[test]
+    fn unanimous_loser_on_partial_ballots_ranks_last() {
+        let mut d = RankingsDataset::new();
+        d.push_ranking(["a", "b", "c", "d"]).unwrap();
+        for top in ["a", "b", "c", "d"] {
+            d.push_ranking([top, "z"]).unwrap();
+        }
+        let m = Footrule::default().fit(&d).unwrap();
+        assert_eq!(m.order().last(), Some("z"));
     }
 
     /// The matching is exact, so its cost must *equal* the enumerated
