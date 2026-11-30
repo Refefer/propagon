@@ -881,7 +881,7 @@ interface pairwise {
         save-state: func() -> result<string, error>;
         update: func(data: borrow<pairwise-dataset>) -> result<_, error>;
     }
-    init-win-rate: func(params: win-rate-params) -> win-rate-model;
+    init-win-rate: func(params: win-rate-params) -> result<win-rate-model, error>;
     fit-win-rate: func(params: win-rate-params, data: borrow<pairwise-dataset>) -> result<win-rate-model, error>;
     load-win-rate: func(state: string) -> result<win-rate-model, error>;
 

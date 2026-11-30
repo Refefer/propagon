@@ -170,7 +170,7 @@ macro_rules! nofield_algo {
 
 /// Emit an online algorithm's associated type + `init`/`fit`/`load`. `$build` is
 /// `fn($params) -> $algo` (infallible). `update` lives on the model resource via
-/// [`online_model!`].
+/// [`online_model!`]. Params that can be invalid use [`online_algo_checked!`].
 macro_rules! online_algo {
     (
         $assoc:ident, $wrap:ident, $core:ty, $algo:ty, $params:ty, $ds_impl:ty,
@@ -187,11 +187,73 @@ macro_rules! online_algo {
             })
         }
 
+        online_fit_load!(
+            $wrap,
+            $core,
+            $algo,
+            $params,
+            $ds_impl,
+            $ds_borrow,
+            $model,
+            $fit,
+            $load,
+            {
+                |params| {
+                    ::core::result::Result::<$algo, $crate::wit::types::Error>::Ok($build(params))
+                }
+            }
+        );
+    };
+}
+
+/// [`online_algo!`] for an algorithm whose params record can hold a value the
+/// core rejects (an unknown enum name): `$build` is
+/// `fn($params) -> Result<$algo, Error>` and `init` returns that error rather
+/// than quietly substituting a default.
+macro_rules! online_algo_checked {
+    (
+        $assoc:ident, $wrap:ident, $core:ty, $algo:ty, $params:ty, $ds_impl:ty,
+        $ds_borrow:ty, $model:ty, $init:ident, $fit:ident, $load:ident, $build:path
+    ) => {
+        type $assoc = $wrap;
+
+        fn $init(params: $params) -> ::core::result::Result<$model, $crate::wit::types::Error> {
+            let algo = $build(params)?;
+            let model = ::propagon::OnlineRanker::init(&algo);
+            ::core::result::Result::Ok(<$model>::new($wrap {
+                algo,
+                model: ::std::cell::RefCell::new(model),
+            }))
+        }
+
+        online_fit_load!(
+            $wrap,
+            $core,
+            $algo,
+            $params,
+            $ds_impl,
+            $ds_borrow,
+            $model,
+            $fit,
+            $load,
+            { $build }
+        );
+    };
+}
+
+/// The `fit`/`load` pair shared by [`online_algo!`] and
+/// [`online_algo_checked!`]. `$build` is an expression callable as
+/// `fn($params) -> Result<$algo, Error>`.
+macro_rules! online_fit_load {
+    (
+        $wrap:ident, $core:ty, $algo:ty, $params:ty, $ds_impl:ty, $ds_borrow:ty,
+        $model:ty, $fit:ident, $load:ident, { $build:expr }
+    ) => {
         fn $fit(
             params: $params,
             data: $ds_borrow,
         ) -> ::core::result::Result<$model, $crate::wit::types::Error> {
-            let algo = $build(params);
+            let algo: $algo = ($build)(params)?;
             let ds = data.get::<$ds_impl>();
             let mut model = ::propagon::OnlineRanker::init(&algo);
             $crate::errors::MapWit::map_wit(::propagon::OnlineRanker::update(
