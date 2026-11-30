@@ -239,8 +239,13 @@ impl OnlineRanker for Glicko2 {
                 model.params, self
             )));
         }
+        // Fold into a staged copy and commit only on success: a row that
+        // fails mid-batch must not leave the earlier rows applied, or a
+        // retry of the corrected batch would count them twice.
+        let mut staged = model.clone();
         let progress = opts.progress;
         progress.start("glicko2 periods", Some(data.n_periods() as u64));
+
         for (i, period) in data.periods().enumerate() {
             let start = period.start;
             let games: Vec<(usize, usize, f64, f64)> = data
@@ -262,17 +267,19 @@ impl OnlineRanker for Glicko2 {
                     let an = data.interner().resolve(a);
                     let bn = data.interner().resolve(b);
                     Ok((
-                        model.intern(an),
-                        model.intern(bn),
+                        staged.intern(an),
+                        staged.intern(bn),
                         s1,
                         f64::from(view.weight),
                     ))
                 })
                 .collect::<Result<_>>()?;
-            model.update_period(&games, self.tau)?;
+            staged.update_period(&games, self.tau)?;
             progress.update(i as u64 + 1);
         }
         progress.finish();
+
+        *model = staged;
         Ok(())
     }
 }
@@ -484,5 +491,33 @@ mod tests {
             b.update(&mut model, &d),
             Err(Error::ParamMismatch(_))
         ));
+    }
+
+    /// A batch whose second period is invalid must not leave the first
+    /// period applied: a retry would otherwise rate those games twice.
+    #[test]
+    fn failed_update_leaves_the_model_untouched() {
+        let algo = Glicko2::default();
+        let mut m = algo.init();
+        let mut seed = GamesDataset::new();
+        seed.push_pair("a", "b", 1.0).unwrap();
+        algo.update(&mut m, &seed).unwrap();
+        let mut before = Vec::new();
+        m.save_jsonl(&mut before).unwrap();
+
+        let mut bad = GamesDataset::new();
+        bad.push_pair("b", "a", 1.0).unwrap();
+        bad.push_pair("c", "a", 1.0).unwrap();
+        bad.new_period();
+        bad.push_game(&["a", "b"], &["c"], GameOutcome::Side1Win(1.0), 1.0)
+            .unwrap();
+        assert!(matches!(
+            algo.update(&mut m, &bad),
+            Err(Error::InvalidInput(_))
+        ));
+
+        let mut after = Vec::new();
+        m.save_jsonl(&mut after).unwrap();
+        assert_eq!(before, after);
     }
 }
