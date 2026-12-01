@@ -25,6 +25,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::algos::common::{
     impl_simple_score_model, require_connected, require_strongly_connected,
 };
@@ -38,6 +39,8 @@ use crate::traits::{FitOptions, Ranker};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThurstoneMosteller {
     /// Maximum Newton sweeps.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Early exit when the mean |Δμ| per sweep drops below this.
     pub tolerance: f64,
@@ -233,6 +236,8 @@ impl Ranker for ThurstoneMosteller {
         let progress = opts.progress;
         progress.start("thurstone sweeps", Some(self.iterations as u64));
 
+        let mut converged = false;
+
         for it in 0..self.iterations {
             let mut next = mu.clone();
 
@@ -269,11 +274,19 @@ impl Ranker for ThurstoneMosteller {
             progress.update(it as u64 + 1);
 
             if delta < self.tolerance {
+                converged = true;
                 break;
             }
         }
 
         progress.finish();
+        require_converged(
+            converged,
+            "thurstone",
+            self.iterations,
+            "sweeps",
+            self.tolerance,
+        )?;
         center(&mut mu);
 
         Ok(ThurstoneModel {

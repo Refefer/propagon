@@ -24,6 +24,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::algos::common::{impl_simple_score_model, require_connected};
 use crate::dataset::{PairwiseDataset, RankingsDataset};
 use crate::error::{Error, Result};
@@ -35,6 +36,8 @@ use crate::traits::{FitOptions, RankModel as _, Ranker};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ILsr {
     /// Maximum outer (chain-rebuild) iterations.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub outer: usize,
     /// Power-iteration passes per stationary solve.
     pub inner_steps: usize,
@@ -187,11 +190,13 @@ impl ILsr {
         events.check_ford(&names)?;
         let n = events.n;
 
-        let scores = parallel::run_scoped(opts, || {
+        let (converged, scores) = parallel::run_scoped(opts, || {
             let progress = opts.progress;
             progress.start("i-lsr outer passes", Some(self.outer as u64));
 
             let mut pi = init.unwrap_or_else(|| vec![1.0 / n as f64; n]);
+            let mut converged = false;
+
             for pass in 0..self.outer {
                 // Rebuild the chain under the current estimate: each event
                 // moves mass loser → winner at rate weight / Σ π over the
@@ -232,6 +237,7 @@ impl ILsr {
                 pi = stat;
                 progress.update(pass as u64 + 1);
                 if delta < self.tolerance {
+                    converged = true;
                     break;
                 }
             }
@@ -241,8 +247,15 @@ impl ILsr {
             let mut s: Vec<f64> = pi.iter().map(|&p| p.max(1e-300).ln()).collect();
             let avg = s.iter().sum::<f64>() / n as f64;
             s.iter_mut().for_each(|v| *v -= avg);
-            s
+            (converged, s)
         });
+        require_converged(
+            converged,
+            "i-lsr",
+            self.outer,
+            "outer passes",
+            self.tolerance,
+        )?;
 
         if scores.iter().any(|s| !s.is_finite()) {
             return Err(Error::Numeric(

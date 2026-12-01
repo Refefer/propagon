@@ -30,6 +30,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::algos::common::connected_components;
+use crate::algos::common::require_converged;
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -59,6 +60,8 @@ pub struct Whr {
     /// unspecified).
     pub prior_games: f64,
     /// Maximum Newton sweeps over all players.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Stop when the largest |Δ rating| applied in a sweep drops below this
     /// (natural units).
@@ -121,6 +124,8 @@ impl Whr {
         let mut diag = vec![0.0f64; scratch];
         let mut rhs = vec![0.0f64; scratch];
 
+        let mut converged = false;
+
         for it in 0..self.iterations {
             let moved = layout.sweep(self.w2, &mut ratings, &mut diag, &mut rhs);
             let delta = moved.max(layout.recenter(self.prior_games, &mut ratings));
@@ -131,10 +136,12 @@ impl Whr {
             }
 
             if delta < self.tolerance {
+                converged = true;
                 break;
             }
         }
         progress.finish();
+        require_converged(converged, "whr", self.iterations, "sweeps", self.tolerance)?;
 
         let sds = layout.day_sds(self.w2, &ratings);
 
@@ -795,8 +802,11 @@ mod tests {
         d.new_period();
         d.push("q", "p", 1.0);
 
+        // Nearly free periods are held only by the weak prior, so the
+        // sweeps settle slowly; the default budget is sized for real w2.
         let loose = Whr {
             w2: 1e6,
+            iterations: 50_000,
             ..Default::default()
         }
         .fit(&d)

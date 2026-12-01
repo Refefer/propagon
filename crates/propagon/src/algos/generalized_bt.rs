@@ -34,6 +34,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::algos::common::{
     ScoreLine, from_score_lines, game_links, max_relative_change, require_connected, score_lines,
 };
@@ -75,6 +76,8 @@ pub struct GeneralizedBt {
     /// Home-advantage handling for side 1.
     pub home: HomeAdvantage,
     /// Maximum cyclic sweeps.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Early exit when `max relative Δπ + |Δtie| + |Δγ|` drops below this.
     pub tolerance: f64,
@@ -375,6 +378,8 @@ impl Ranker for GeneralizedBt {
         let progress = opts.progress;
         progress.start("generalized-bt sweeps", Some(self.iterations as u64));
 
+        let mut converged = false;
+
         for iter in 0..self.iterations {
             let den = self.pi_denominators(&pairs, &pi, tie, gamma);
             let mut next: Vec<f64> = (0..n).map(|i| credit[i] / den[i]).collect();
@@ -409,6 +414,7 @@ impl Ranker for GeneralizedBt {
                 progress.message(&format!("error {err:0.3e}"));
             }
             if err < self.tolerance {
+                converged = true;
                 break;
             }
         }
@@ -421,6 +427,16 @@ impl Ranker for GeneralizedBt {
                     .into(),
             ));
         }
+
+        // After the finiteness check: a NaN never passes the stopping test,
+        // and "non-finite" is the more useful thing to say about it.
+        require_converged(
+            converged,
+            "generalized-bt",
+            self.iterations,
+            "sweeps",
+            self.tolerance,
+        )?;
 
         Ok(GeneralizedBtModel {
             params: *self,
@@ -817,6 +833,12 @@ mod tests {
             .unwrap();
         d.push_game(&["a"], &["b"], GameOutcome::Tie, 2.0).unwrap();
         d.push_game(&["b"], &["a"], GameOutcome::Tie, 1.0).unwrap();
+        // Away wins: with none, the home side never loses and the home
+        // advantage has no finite estimate.
+        d.push_game(&["a"], &["b"], GameOutcome::Side2Win(1.0), 1.0)
+            .unwrap();
+        d.push_game(&["b"], &["a"], GameOutcome::Side2Win(1.0), 1.0)
+            .unwrap();
 
         let m = GeneralizedBt {
             home: HomeAdvantage::Estimate,

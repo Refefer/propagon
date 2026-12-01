@@ -19,6 +19,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::require_converged;
 use crate::dataset::RankingsDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -31,6 +32,8 @@ pub struct Mc4 {
     /// Teleport mix: follow the majority chain with this probability.
     pub damping: f64,
     /// Power-iteration budget.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// L1-change early-exit threshold.
     pub tolerance: f64,
@@ -102,6 +105,7 @@ impl Ranker for Mc4 {
 
         let teleport = (1.0 - self.damping) / n as f64;
         let mut pi = vec![1.0 / n as f64; n];
+        let mut converged = false;
 
         for pass in 0..self.iterations {
             let frozen = &pi;
@@ -119,11 +123,13 @@ impl Ranker for Mc4 {
             progress.update(pass as u64 + 1);
 
             if change < self.tolerance {
+                converged = true;
                 break;
             }
         }
 
         progress.finish();
+        require_converged(converged, "mc4", self.iterations, "sweeps", self.tolerance)?;
 
         Ok(Mc4Model {
             params: *self,

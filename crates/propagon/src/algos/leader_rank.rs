@@ -20,6 +20,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::require_converged;
 use crate::dataset::{GraphDataset, GraphView};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -31,6 +32,8 @@ use crate::traits::{FitOptions, Ranker};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LeaderRank {
     /// Power-iteration budget.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// L1-change early-exit threshold.
     pub tolerance: f64,
@@ -61,9 +64,9 @@ impl LeaderRank {
     ///
     /// Builds the (n+1)-node augmented walk — deduplicated unweighted
     /// out-neighbors plus the bidirectional ground links — power-iterates
-    /// from uniform until the L1 change drops below `tolerance` (or the
-    /// budget runs out), then folds the ground mass back into the real
-    /// nodes and drops the ground from the output.
+    /// from uniform until the L1 change drops below `tolerance` (an
+    /// exhausted budget is an error), then folds the ground mass back into
+    /// the real nodes and drops the ground from the output.
     pub fn fit_view(&self, g: GraphView<'_>, opts: &FitOptions<'_>) -> Result<LeaderRankModel> {
         if g.is_empty() {
             return Err(Error::EmptyDataset);
@@ -96,12 +99,14 @@ impl LeaderRank {
             }
         }
 
-        let pi = parallel::run_scoped(opts, || {
+        let (converged, pi) = parallel::run_scoped(opts, || {
             let progress = opts.progress;
             progress.start("leader-rank sweeps", Some(self.iterations as u64));
 
             let m = n + 1;
             let mut pi = vec![1.0 / m as f64; m];
+            let mut converged = false;
+
             for it in 0..self.iterations {
                 // Each target sums its fixed incoming list in order, so the
                 // result is bit-stable at any thread count.
@@ -118,12 +123,20 @@ impl LeaderRank {
                 progress.update(it as u64 + 1);
 
                 if change < self.tolerance {
+                    converged = true;
                     break;
                 }
             }
             progress.finish();
-            pi
+            (converged, pi)
         });
+        require_converged(
+            converged,
+            "leader-rank",
+            self.iterations,
+            "sweeps",
+            self.tolerance,
+        )?;
 
         // Fold the ground mass back evenly; the walk conserves mass, so the
         // real-node scores sum to 1.

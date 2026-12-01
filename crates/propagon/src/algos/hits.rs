@@ -15,6 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::dataset::GraphDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -25,6 +26,8 @@ use crate::traits::{FitOptions, RankModel, Ranker};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hits {
     /// Power-iteration budget.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// L1-change early-exit threshold (sum over both vectors).
     pub tolerance: f64,
@@ -130,6 +133,8 @@ impl Ranker for Hits {
         let mut next_a = vec![0.0; n];
         let mut next_h = vec![0.0; n];
 
+        let mut converged = false;
+
         for _ in 0..self.iterations {
             // a ← Aᵀ h, h ← A a (using the refreshed authorities).
             next_a.iter_mut().for_each(|v| *v = 0.0);
@@ -156,9 +161,12 @@ impl Ranker for Hits {
             hub.copy_from_slice(&next_h);
 
             if change < self.tolerance {
+                converged = true;
                 break;
             }
         }
+
+        require_converged(converged, "hits", self.iterations, "sweeps", self.tolerance)?;
 
         Ok(HitsModel {
             params: *self,

@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::require_converged;
 use crate::dataset::GraphDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -26,6 +27,8 @@ pub struct Katz {
     /// Walk discount; must stay below `1/λ_max` of the adjacency matrix.
     pub alpha: f64,
     /// Fixed-point iteration budget.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// L1-change early-exit threshold.
     pub tolerance: f64,
@@ -113,10 +116,18 @@ impl Ranker for Katz {
             }
         }
 
+        // One sweep has nothing to compare its change against, so it can
+        // only run out of budget, never show divergence.
         match first_change {
-            Some(first) if !converged && last_change >= first => return Err(diverged()),
+            Some(first) if !converged && self.iterations > 1 && last_change >= first => {
+                return Err(diverged());
+            }
             Some(_) | None => {}
         }
+
+        // Shrinking but not there yet: alpha is close to 1/λ_max and the
+        // series needs more terms than the budget allows.
+        require_converged(converged, "katz", self.iterations, "sweeps", self.tolerance)?;
 
         // Report Σ_{k≥1} (walks only): subtract the constant injection.
         let scores = x.iter().map(|v| v - 1.0).collect();

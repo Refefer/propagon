@@ -27,6 +27,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -48,6 +49,8 @@ pub struct CovariateBt {
     /// Each Newton step then solves a dense `(d+n)×(d+n)` system.
     pub intercepts: bool,
     /// Maximum Newton steps.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Stop when the largest |Δθ| of a step drops below this.
     pub tolerance: f64,
@@ -189,6 +192,8 @@ impl Ranker for CovariateBt {
         let progress = opts.progress;
         progress.start("newton steps", Some(self.iterations as u64));
 
+        let mut converged = false;
+
         for it in 0..self.iterations {
             let (grad, mut a) = problem.newton_system(&theta, &scores);
             let mut delta = grad;
@@ -221,6 +226,7 @@ impl Ranker for CovariateBt {
 
             // No ascent step left: already at the optimum within fp noise.
             let Some((new_theta, new_scores, new_obj)) = accepted else {
+                converged = true;
                 break;
             };
             let moved = theta
@@ -236,10 +242,18 @@ impl Ranker for CovariateBt {
             }
 
             if moved < self.tolerance {
+                converged = true;
                 break;
             }
         }
         progress.finish();
+        require_converged(
+            converged,
+            "covariate-bt",
+            self.iterations,
+            "newton steps",
+            self.tolerance,
+        )?;
 
         let beta = theta[..d].to_vec();
         let b = if self.intercepts {
@@ -531,6 +545,25 @@ mod tests {
         let m = algo.fit(&d).unwrap();
         let beta = m.coefficients()[0];
         assert!((beta - 2.0).abs() < 1e-2, "beta = {beta}");
+    }
+
+    /// One Newton step cannot reach the optimum of a logistic fit, and the
+    /// fitter says so instead of returning the half-way coefficients.
+    #[test]
+    fn exhausted_budget_is_an_error() {
+        let mut d = PairwiseDataset::new();
+        d.push("a", "b", 8.0);
+        d.push("b", "a", 2.0);
+        d.push("b", "c", 7.0);
+        d.push("c", "b", 3.0);
+
+        let algo = CovariateBt {
+            iterations: 1,
+            ..CovariateBt::new(feats(&[("a", &[0.0]), ("b", &[0.5]), ("c", &[1.0])]))
+        };
+        let err = algo.fit(&d).unwrap_err();
+        assert!(matches!(err, Error::Numeric(_)), "{err}");
+        assert!(err.to_string().contains("did not converge"), "{err}");
     }
 
     /// With all-zero features and tiny ridge, the intercepts are plain BT

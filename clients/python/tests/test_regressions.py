@@ -335,3 +335,40 @@ def test_melo_default_learning_rate_stays_calibrated():
     # k = 0 is plain Elo in nats: the gap is the log-odds, about 0.4 here.
     s = model.scores()
     assert 0.0 < s["a"] - s["b"] < 1.5
+
+
+def _uneven_pairs():
+    d = pg.PairwiseDataset()
+    names = ["a", "b", "c", "d", "e"]
+    for i, hi in enumerate(names):
+        for j in range(i + 1, len(names)):
+            if (i, j) in ((0, 4), (1, 3)):
+                continue
+            d.push(hi, names[j], float(2 + i + 2 * j))
+            d.push(names[j], hi, 1.0)
+    return d
+
+
+@pytest.mark.parametrize(
+    "algo",
+    [
+        lambda: pg.BradleyTerryMM(iterations=1),
+        lambda: pg.ThurstoneMosteller(iterations=1),
+        lambda: pg.ILsr(outer=1),
+        lambda: pg.Whr(iterations=1),
+        lambda: pg.Keener(iterations=1),
+        lambda: pg.RandomWalker(iterations=1),
+        lambda: pg.Colley(iterations=1),
+        lambda: pg.Massey(iterations=1),
+        lambda: pg.HodgeRank(iterations=1),
+    ],
+)
+def test_exhausted_budget_raises(algo):
+    with pytest.raises(pg.NumericError, match="did not converge"):
+        algo().fit(_uneven_pairs())
+
+
+def test_default_budgets_converge_on_the_same_data():
+    d = _uneven_pairs()
+    for algo in (pg.BradleyTerryMM(), pg.ThurstoneMosteller(), pg.ILsr(), pg.Whr(), pg.Colley()):
+        assert len(algo.fit(d).scores()) == 5

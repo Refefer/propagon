@@ -605,7 +605,7 @@ Each entity's score is `s_i = β·x_i` (plus a per-entity intercept if `--interc
 
 **CLI usage:**
 ```bash
-propagon crowd bradley-terry --lambda 0.5 --eta-prior-alpha 10 --eta-prior-beta 1 --iterations 50 votes.txt
+propagon crowd bradley-terry --lambda 0.5 --eta-prior-alpha 10 --eta-prior-beta 1 --iterations 10000 votes.txt
 ```
 
 **Library usage:**
@@ -3023,6 +3023,12 @@ When you run an algorithm with `--save-state`, propagon writes the fitted model 
 ```
 
 To continue where you left off, pass `--load-state` with the same file along with new data. Online algorithms (Elo, Glicko-2, all bandits) fold the new results into the existing ratings without reprocessing history. Iterative algorithms (Bradley-Terry, Plackett-Luce, Rank Centrality) use the loaded state as a warm start, converging faster than from scratch.
+
+## Iteration budgets and convergence
+
+Algorithms that iterate to a tolerance (Bradley-Terry, Plackett-Luce, Thurstone-Mosteller, I-LSR, Whole-History Rating, the Generalized/Team/Covariate/Crowd Bradley-Terry variants, Rank Centrality, SerialRank, Offense-Defense, Keener, Random Walker, HITS, Katz, LeaderRank, MC4, and the conjugate-gradient solves behind Colley, Massey and HodgeRank) treat `--iterations` as a budget, not a stopping point. If the budget runs out before `--tolerance` is met, the run fails with a numerical error rather than returning the unfinished estimate — an unconverged result depends on the budget and is not the fit. When that happens, raise `--iterations`, loosen `--tolerance`, or check the data: separable inputs (a side that never loses) and nearly disconnected graphs have no finite optimum to converge to.
+
+Two groups are deliberately different. Fixed-step methods — PageRank, BiRank, Luce Spectral Ranking's power steps, Bradley-Terry SGD, ES-RUM — run exactly the number of passes you ask for. Nash averaging returns its best point at the budget together with a certified duality gap, which is the number to check.
 
 ## See also
 

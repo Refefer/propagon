@@ -32,6 +32,30 @@ pub(crate) fn max_relative_change(pairs: impl Iterator<Item = (f64, f64)>) -> f6
         .fold(0.0, f64::max)
 }
 
+/// Fails when a fit-to-tolerance loop spent its whole budget without the
+/// stopping statistic dropping under `tolerance`.
+///
+/// The iterate at the cap is not the fit: how far it sits from the fixed
+/// point depends on the budget, so two runs that differ only in their cap
+/// return different scores with nothing to tell them apart. Every such
+/// loop reports the shortfall instead of returning the last iterate; the
+/// message names the two parameters the caller can change.
+pub(crate) fn require_converged(
+    converged: bool,
+    algorithm: &str,
+    budget: usize,
+    unit: &str,
+    tolerance: f64,
+) -> Result<()> {
+    match converged {
+        true => Ok(()),
+        false => Err(Error::Numeric(format!(
+            "{algorithm} did not converge to tolerance {tolerance:e} within \
+             {budget} {unit}; raise the budget or loosen the tolerance"
+        ))),
+    }
+}
+
 /// Fails unless an online model is being updated by the algorithm
 /// configuration it was built with.
 ///
@@ -328,8 +352,6 @@ mod tests {
     use crate::dataset::{PairwiseDataset, RankingsDataset};
     use crate::traits::Ranker;
 
-    /// Count-based fitters refuse weights that are not usable counts
-    /// instead of returning NaN or out-of-range scores as a fit.
     /// An online model only updates under the configuration that built it;
     /// a differently configured updater is refused before it reads a row.
     #[test]
@@ -391,6 +413,8 @@ mod tests {
         );
     }
 
+    /// Count-based fitters refuse weights that are not usable counts
+    /// instead of returning NaN or out-of-range scores as a fit.
     #[test]
     fn count_fitters_reject_unusable_weights() {
         use crate::Ranker;
@@ -494,5 +518,95 @@ mod tests {
             TeamBradleyTerry::default().fit(&games).map(|_| ()),
             "team-bt",
         );
+    }
+
+    /// A fit-to-tolerance loop that runs out of budget says so. One step
+    /// is never enough on this uneven, incomplete five-entity schedule, so every
+    /// fitter must refuse rather than return its first iterate as a fit.
+    #[test]
+    fn exhausted_budgets_are_errors_not_fits() {
+        use crate::algos::{
+            BradleyTerryMM, Colley, Hits, Katz, Keener, LeaderRank, Mc4, PlackettLuce,
+            RandomWalker, Whr,
+        };
+        use crate::dataset::GraphDataset;
+
+        let names = ["a", "b", "c", "d", "e"];
+        let mut pairs = PairwiseDataset::new();
+        let mut games = GamesDataset::new();
+        let mut graph = GraphDataset::new();
+        let mut ballots = RankingsDataset::new();
+
+        for (i, hi) in names.iter().enumerate() {
+            for (j, lo) in names.iter().enumerate().skip(i + 1) {
+                // Two pairings never happen: a complete, even schedule
+                // has a one-eigenvalue Laplacian that CG solves in a step.
+                if matches!((i, j), (0, 4) | (1, 3)) {
+                    continue;
+                }
+
+                // The stronger side wins more, by an amount that varies
+                // with the pairing, and every pair has an upset.
+                let wins = (2 + i + 2 * j) as f32;
+                pairs.push(hi, lo, wins);
+                pairs.push(lo, hi, 1.0);
+                games.push_pair(hi, lo, wins).unwrap();
+                games.push_pair(lo, hi, 1.0).unwrap();
+                graph.push(lo, hi, 1.0);
+                graph.push(hi, lo, 1.0);
+            }
+        }
+
+        // Varied partial ballots: an asymmetric chain, far from uniform.
+        for ballot in [
+            vec!["a", "b", "c", "d", "e"],
+            vec!["a", "c", "b", "e", "d"],
+            vec!["b", "a", "d", "c", "e"],
+            vec!["a", "b", "d"],
+            vec!["e", "c", "a", "b"],
+            vec!["d", "e", "a"],
+        ] {
+            ballots.push_ranking(ballot).unwrap();
+        }
+
+        let spent = |r: Result<()>, name: &str| {
+            let err = r.expect_err(name);
+            assert!(matches!(err, Error::Numeric(_)), "{name}: {err}");
+            assert!(
+                err.to_string().contains("did not converge"),
+                "{name}: {err}"
+            );
+        };
+
+        macro_rules! one_step {
+            ($algo:ident, $budget:ident, $data:expr, $name:literal) => {
+                spent(
+                    $algo {
+                        $budget: 1,
+                        ..Default::default()
+                    }
+                    .fit($data)
+                    .map(|_| ()),
+                    $name,
+                )
+            };
+        }
+
+        one_step!(BradleyTerryMM, iterations, &pairs, "btm-mm");
+        one_step!(ThurstoneMosteller, iterations, &pairs, "thurstone");
+        one_step!(ILsr, outer, &pairs, "i-lsr");
+        one_step!(Whr, iterations, &pairs, "whr");
+        one_step!(Keener, iterations, &pairs, "keener");
+        one_step!(RandomWalker, iterations, &pairs, "random-walker");
+        one_step!(Colley, iterations, &pairs, "colley");
+        one_step!(Massey, iterations, &pairs, "massey");
+        one_step!(HodgeRank, iterations, &pairs, "hodge");
+        one_step!(GeneralizedBt, iterations, &games, "generalized-bt");
+        one_step!(TeamBradleyTerry, iterations, &games, "team-bt");
+        one_step!(Hits, iterations, &graph, "hits");
+        one_step!(Katz, iterations, &graph, "katz");
+        one_step!(LeaderRank, iterations, &graph, "leader-rank");
+        one_step!(PlackettLuce, iterations, &ballots, "plackett-luce");
+        one_step!(Mc4, iterations, &ballots, "mc4");
     }
 }
