@@ -8,7 +8,10 @@
 //! ratings as they stood at the period's start.
 //!
 //! This is the flagship incremental algorithm (PRD FR-5): state lives in the
-//! owned [`Glicko2Model`]; `update` never replays history. Ties take the
+//! owned [`Glicko2Model`]; `update` never replays history. An entity the
+//! model already knows that sits a period out has its RD widened by its
+//! volatility, so every period in a batch — and every `update` call, which
+//! is at least one period — ages the idle entities. Ties take the
 //! native `S = ½` path; margins are ignored; a game's repeat count scales
 //! its period contribution (the game happened that many times).
 //!
@@ -133,6 +136,10 @@ impl Glicko2Model {
     /// One rating period: all games are scored against the ratings as they
     /// stood when the period began. `games` rows are `(side1, side2,
     /// side-1 score, multiplicity)` with score ∈ {1, ½, 0}.
+    ///
+    /// Entities already in the model that play no game this period keep
+    /// their rating and volatility but grow more uncertain: `φ' = √(φ² +
+    /// σ²)` (Glickman's step 6 for a player who does not compete).
     fn update_period(&mut self, games: &[(usize, usize, f64, f64)], tau: f64) -> Result<()> {
         // Accumulate v and Δ contributions per participant.
         let mut dv: HashMap<usize, (f64, f64)> = HashMap::new();
@@ -152,7 +159,10 @@ impl Glicko2Model {
         let mut participants: Vec<_> = dv.into_iter().collect();
         participants.sort_unstable_by_key(|(idx, _)| *idx);
 
+        let mut idle = vec![true; self.players.len()];
+
         for (idx, (v_i, d_i)) in participants {
+            idle[idx] = false;
             let (mu, phi) = self.mu_phi(idx);
             let sigma = self.players[idx].sigma;
             let v_t = 1.0 / v_i;
@@ -169,6 +179,12 @@ impl Glicko2Model {
                 sigma: sigma_prime,
             };
         }
+
+        for (player, _) in self.players.iter_mut().zip(idle).filter(|(_, idle)| *idle) {
+            let sigma_display = player.sigma * SCALE;
+            player.rd = (player.rd * player.rd + sigma_display * sigma_display).sqrt();
+        }
+
         Ok(())
     }
 }
@@ -475,6 +491,34 @@ mod tests {
             String::from_utf8(b).unwrap(),
             "split update must equal continuous update"
         );
+    }
+
+    /// A known player who sits a period out keeps rating and volatility
+    /// while RD grows to √(rd² + (σ·SCALE)²); two idle periods compound.
+    #[test]
+    fn idle_players_grow_more_uncertain() {
+        let algo = Glicko2::default();
+        let mut model = algo.init();
+        let start = PlayerState {
+            r: 1700.0,
+            rd: 50.0,
+            sigma: 0.06,
+        };
+        model.set_player("rested", start);
+
+        let mut d = GamesDataset::new();
+        d.push_pair("a", "b", 1.0).unwrap();
+        d.new_period();
+        d.push_pair("b", "a", 1.0).unwrap();
+        algo.update(&mut model, &d).unwrap();
+
+        let rested = *model.players().find(|(n, _)| *n == "rested").unwrap().1;
+        let step = 0.06 * SCALE;
+        let want = (50.0_f64 * 50.0 + 2.0 * step * step).sqrt();
+        assert_eq!(rested.r, 1700.0);
+        assert_eq!(rested.sigma, 0.06);
+        assert!((rested.rd - want).abs() < 1e-9, "rd = {}", rested.rd);
+        assert!(rested.rd > start.rd);
     }
 
     #[test]

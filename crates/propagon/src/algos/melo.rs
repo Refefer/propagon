@@ -42,7 +42,11 @@ pub struct MElo {
     /// Number of 2-dimensional cyclic blocks (the model is rank `2k`).
     /// `k = 0` degenerates to natural-log-scale Elo.
     pub k: usize,
-    /// Step size for the transitive rating (natural-log scale).
+    /// Step size for the transitive rating, on the natural-log scale: a
+    /// step of `lr_rating · (S − p)` nats per game. Elo's `K` on the
+    /// 400-point scale corresponds to `K · ln 10 / 400` here (K = 16 ≈
+    /// 0.092), so values near `0.1` are ordinary and values above `1` let
+    /// a single game swing the odds by more than a factor of `e`.
     pub lr_rating: f64,
     /// Step size for the cyclic vectors.
     pub lr_vector: f64,
@@ -58,7 +62,7 @@ impl Default for MElo {
     fn default() -> Self {
         Self {
             k: 1,
-            lr_rating: 16.0,
+            lr_rating: 0.1,
             lr_vector: 1.0,
             initial_rating: 0.0,
             init_scale: 0.1,
@@ -329,6 +333,26 @@ mod tests {
             d.push_pair(y, x, 1.0).unwrap();
         }
         d
+    }
+
+    /// The default step keeps a steady 60% matchup near 60%: at `k = 0`
+    /// the model is plain Elo in nats, so the prediction should hover
+    /// around the empirical rate rather than saturate.
+    #[test]
+    fn default_learning_rate_stays_calibrated() {
+        let algo = MElo {
+            k: 0,
+            ..Default::default()
+        };
+        let mut d = GamesDataset::new();
+        for i in 0..1000 {
+            let (w, l) = if i % 5 < 3 { ("a", "b") } else { ("b", "a") };
+            d.push_pair(w, l, 1.0).unwrap();
+        }
+        let mut m = algo.init();
+        algo.update(&mut m, &d).unwrap();
+        let p = m.predict("a", "b").unwrap();
+        assert!((0.5..0.75).contains(&p), "p = {p}");
     }
 
     #[test]

@@ -204,13 +204,19 @@ impl Ranker for BradleyTerryMM {
     }
 }
 
-/// For each game whose winner appears only as a winner XOR only as a loser,
-/// add a bidirectional fake pairing of weight `weight` (v1 semantics).
+/// Gives every one-sided entity (undefeated or winless) both a win and a
+/// loss so it stays on the fitted scale: each game involving one gets a
+/// bidirectional fake pairing of weight `weight` between its two players.
+///
+/// Both players of the row are checked — testing the winner alone would
+/// leave a winless entity that lost only to two-sided opponents with no
+/// fake win and a strength of zero.
 fn add_fake_games(rows: &mut Vec<Row>, weight: f64) {
     let (wins, losses) = tally(rows);
+    let one_sided = |id: &u32| wins.contains_key(id) ^ losses.contains_key(id);
     let mut fake = Vec::new();
     for &(w, l, _) in rows.iter() {
-        if wins.contains_key(&w) ^ losses.contains_key(&w) {
+        if one_sided(&w) || one_sided(&l) {
             fake.push((w, l, weight));
             fake.push((l, w, weight));
         }
@@ -772,6 +778,22 @@ mod tests {
                 .iter()
                 .any(|&(id, _)| m.name(id) == Some("champ"))
         );
+    }
+
+    /// A winless entity whose only opponent is two-sided still gets a fake
+    /// win, so it is ranked with a positive strength below its opponent.
+    #[test]
+    fn fake_games_rescue_a_winless_entity() {
+        let mut d = chain();
+        d.push("a", "patsy", 1.0);
+        let algo = BradleyTerryMM {
+            create_fake_games: 0.1,
+            ..Default::default()
+        };
+        let m = algo.fit(&d).unwrap();
+        let s: HashMap<&str, f64> = m.scores().collect();
+        assert!(s["patsy"] > 0.0, "patsy = {}", s["patsy"]);
+        assert!(s["patsy"] < s["a"]);
     }
 
     #[test]

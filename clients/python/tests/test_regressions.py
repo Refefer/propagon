@@ -285,3 +285,53 @@ def test_online_update_rejects_a_differently_configured_updater():
     with pytest.raises(pg.ParamMismatchError):
         pg.Elo(k=32.0).update(model, d)
     pg.Elo(k=16.0).update(model, d)
+
+
+def test_linear_pool_skip_pools_over_quoting_sources():
+    d = pg.ForecastDataset()
+    d.push_source("s1", [("a", 0.5), ("b", 0.45), ("c", 0.05)])
+    d.push_source("s2", [("a", 0.5), ("b", 0.5)])
+    s = dict(pg.OpinionPool(kind="linear", missing="skip").fit(d).scores())
+    assert s["c"] == pytest.approx(0.05 / 1.025)
+    assert s["a"] == pytest.approx(0.5 / 1.025)
+
+
+def test_glicko2_idle_player_rd_grows():
+    algo = pg.Glicko2()
+    model = algo.init()
+    first = pg.GamesDataset()
+    first.push_pair("a", "b", 1.0)
+    first.push_pair("c", "d", 1.0)
+    algo.update(model, first)
+    before = {name: p for name, p in model.players()}
+
+    second = pg.GamesDataset()
+    second.push_pair("a", "b", 1.0)
+    algo.update(model, second)
+    after = {name: p for name, p in model.players()}
+
+    assert after["c"].rd > before["c"].rd
+    assert after["c"].r == before["c"].r
+
+
+def test_btm_mm_fake_games_rank_a_winless_entity():
+    d = pg.PairwiseDataset()
+    for w, l in [("a", "b"), ("b", "a"), ("b", "c"), ("c", "b"), ("a", "patsy")]:
+        d.push(w, l, 1.0)
+    s = dict(pg.BradleyTerryMM(create_fake_games=0.1).fit(d).scores())
+    assert 0.0 < s["patsy"] < s["a"]
+
+
+def test_melo_default_learning_rate_stays_calibrated():
+    d = pg.GamesDataset()
+    for i in range(1000):
+        if i % 5 < 3:
+            d.push_pair("a", "b", 1.0)
+        else:
+            d.push_pair("b", "a", 1.0)
+    algo = pg.MElo(k=0)
+    model = algo.init()
+    algo.update(model, d)
+    # k = 0 is plain Elo in nats: the gap is the log-odds, about 0.4 here.
+    s = model.scores()
+    assert 0.0 < s["a"] - s["b"] < 1.5
