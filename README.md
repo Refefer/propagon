@@ -3030,6 +3030,37 @@ Algorithms that iterate to a tolerance (Bradley-Terry, Plackett-Luce, Thurstone-
 
 Two groups are deliberately different. Fixed-step methods — PageRank, BiRank, Luce Spectral Ranking's power steps, Bradley-Terry SGD, ES-RUM — run exactly the number of passes you ask for. Nash averaging returns its best point at the budget together with a certified duality gap, which is the number to check.
 
+## Upgrading to 3.0
+
+3.0 changes what many algorithms return, mostly by correcting fits that stopped early or by refusing input they used to accept. Expect different numbers from 2.x on the same data, and some new errors.
+
+**Runs that used to succeed can now fail**
+
+- Running out of `--iterations` before `--tolerance` is an error (see [Iteration budgets and convergence](#iteration-budgets-and-convergence)).
+- Data in groups that never met is rejected by the single-scale fitters (Massey, HodgeRank, Generalized and Team Bradley-Terry, I-LSR, Thurstone-Mosteller) instead of being merged onto one scale.
+- Non-finite or non-positive weights, non-finite rewards, self-pairs (Colley, Massey, HodgeRank) and rankings that repeat an item are rejected.
+- An online model can only be updated by the configuration that built it, seed included; anything else is a parameter-mismatch error.
+- Parameters outside their range are rejected: PageRank damping and BiRank `alpha`/`beta` must lie in [0, 1].
+- WASM: `init-win-rate` returns a result and fails on an unknown confidence level.
+
+**Same input, different scores**
+
+- Bradley-Terry (MM, Generalized, Team) and Plackett-Luce stop on relative strength change, so large fits run further than before. Entities left without games after stripping are kept (as winless, or as a ranked group of one) rather than dropped.
+- Thurstone-Mosteller, Whole-History Rating, SerialRank, Team Bradley-Terry with unequal sides, Blade-Chest and the Kelly portfolio now reach the optimum they previously missed.
+- Luce Spectral Ranking and Keener no longer oscillate on bipartite schedules.
+- Glicko-2 widens the rating deviation of players who sit a period out.
+- BiRank's `alpha` and `beta` now have their documented effect (the defaults of 1.0 are unchanged).
+- The linear opinion pool under `skip` averages each outcome over the sources that quote it.
+- Footrule aggregation scales partial ballots over the full consensus length.
+- Crowd Bradley-Terry learns under symmetric reliability priors and runs to convergence; its default budget is 10,000 EM rounds.
+- Bootstrap intervals for Bradley-Terry MM and Plackett-Luce pool only scores on the fitted scale.
+
+**Changed defaults**
+
+- mElo `--lr-rating` is 0.1 (was 16); ratings are on the natural-log scale.
+- Luce Spectral Ranking's default power budget is 20 steps (was 10); each is now a lazy half-step.
+- Crowd Bradley-Terry `--iterations` is 10,000 (was 200).
+
 ## See also
 
 - **[Algorithm survey](docs/algorithms.md)** — detailed write-ups with assumptions, citations, and complexity for every method.
