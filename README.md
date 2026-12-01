@@ -1777,7 +1777,7 @@ You're rating game agents where some strategies hard-counter others — agent A 
 **CLI usage**
 
 ```bash
-propagon tournament melo --k 1 --lr-rating 16.0 --lr-vector 1.0 --seed 2018 agent-matches.tsv
+propagon tournament melo --k 1 --lr-rating 0.1 --lr-vector 1.0 --seed 2018 agent-matches.tsv
 ```
 
 **Library usage**
@@ -1802,7 +1802,7 @@ println!("P(a ≻ c) = {:?}", model.predict("a", "c")); // full, cyclic-aware
 
 **What the numbers mean**
 
-The printed score is the **transitive rating r only** — the part that behaves like ordinary Elo, so a cycle's members come out near-equal. The cyclic information lives in `predict(a, b)`, the full match-up probability `σ(r_a − r_b + c_aᵀΩc_b)`, which can disagree with the leaderboard: a higher-ranked agent can still be predicted to lose a specific match-up it's countered in. `--k` sets the number of 2-D cyclic blocks (model rank 2k); `k = 0` collapses to plain Elo. `--lr-rating` and `--lr-vector` are the step sizes for the transitive and cyclic parts.
+The printed score is the **transitive rating r only** — the part that behaves like ordinary Elo, so a cycle's members come out near-equal. The cyclic information lives in `predict(a, b)`, the full match-up probability `σ(r_a − r_b + c_aᵀΩc_b)`, which can disagree with the leaderboard: a higher-ranked agent can still be predicted to lose a specific match-up it's countered in. `--k` sets the number of 2-D cyclic blocks (model rank 2k); `k = 0` collapses to plain Elo. `--lr-rating` and `--lr-vector` are the step sizes for the transitive and cyclic parts. Ratings are on the natural-log scale (a gap of 1.0 is e : 1 odds), so `--lr-rating` is much smaller than an Elo K: K on the 400-point scale corresponds to K · ln 10 / 400, about 0.09 for K = 16.
 
 ### Monte Carlo Value
 

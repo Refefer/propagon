@@ -40,7 +40,9 @@ pub enum Missing {
     /// pooling partial coverage is subtle, so it must be opted into.
     #[default]
     Error,
-    /// A source simply does not contribute to outcomes it omits.
+    /// A source simply does not contribute to outcomes it omits: each
+    /// outcome is pooled over the sources that quote it, their weights
+    /// renormalized.
     Skip,
     /// Fill an omitted outcome with the uniform probability `1/n`.
     Uniform,
@@ -101,22 +103,36 @@ impl OpinionPool {
         Ok(out)
     }
 
+    /// Weighted arithmetic mean per outcome, renormalized to sum to 1.
+    ///
+    /// Under `Missing::Skip` each outcome is averaged over the sources that
+    /// quote it (their weights renormalized), matching the log pool: summing
+    /// without that would count every absent source as a quote of zero.
     fn pool_linear(&self, mat: &[(f64, Vec<Option<f64>>)], n_out: usize) -> Result<Vec<f64>> {
         let mut out = vec![0.0; n_out];
         for (j, slot) in out.iter_mut().enumerate() {
             let mut acc = 0.0;
+            let mut quoted_weight = 0.0;
+
             for (w, row) in mat {
-                match row[j] {
-                    Some(p) => acc += w * p,
+                let p = match row[j] {
+                    Some(p) => p,
                     None => match self.missing {
                         Missing::Error => return Err(Self::coverage_err(j)),
-                        Missing::Uniform => acc += w / n_out as f64,
-                        Missing::Skip => {}
+                        Missing::Uniform => 1.0 / n_out as f64,
+                        Missing::Skip => continue,
                     },
-                }
+                };
+                acc += w * p;
+                quoted_weight += w;
             }
-            *slot = acc;
+
+            // An outcome no source quotes keeps zero pooled mass.
+            if quoted_weight > 0.0 {
+                *slot = acc / quoted_weight;
+            }
         }
+
         let s: f64 = out.iter().sum();
         if s <= 0.0 {
             return Err(Error::Numeric(
@@ -315,6 +331,29 @@ mod tests {
         let mut buf2 = Vec::new();
         m2.save_jsonl(&mut buf2).unwrap();
         assert_eq!(buf, buf2);
+    }
+
+    /// Under `Skip` the linear pool averages each outcome over the sources
+    /// that quote it. Equal weights: a = 0.5 and b = (0.45 + 0.5) / 2 =
+    /// 0.475; c is quoted 0.05 by s1 alone, so its mean is 0.05 (not
+    /// 0.025). The three sum to 1.025, which normalizes them.
+    #[test]
+    fn linear_skip_pools_over_quoting_sources_only() {
+        let mut d = ForecastDataset::new();
+        d.push_source("s1", &[("a", 0.5), ("b", 0.45), ("c", 0.05)])
+            .unwrap();
+        d.push_source("s2", &[("a", 0.5), ("b", 0.5)]).unwrap();
+        let m = OpinionPool {
+            kind: PoolKind::Linear,
+            missing: Missing::Skip,
+            ..Default::default()
+        }
+        .fit(&d)
+        .unwrap();
+        let s: std::collections::HashMap<_, _> = m.scores().collect();
+        assert!((s["a"] - 0.5 / 1.025).abs() < 1e-12, "a = {}", s["a"]);
+        assert!((s["b"] - 0.475 / 1.025).abs() < 1e-12, "b = {}", s["b"]);
+        assert!((s["c"] - 0.05 / 1.025).abs() < 1e-12, "c = {}", s["c"]);
     }
 
     /// Under `Skip`, an outcome quoted low by one source must not outrank
