@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "propagon"
-version = "2.0.0-alpha.1"
+version = "3.0.0-alpha.1"
 dependencies = [
  "log",
  "rand",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "propagon-python"
-version = "2.0.0-alpha.1"
+version = "3.0.0-alpha.1"
 dependencies = [
  "paste",
  "propagon",

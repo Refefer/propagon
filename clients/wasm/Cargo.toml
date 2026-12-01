@@ -1,6 +1,6 @@
 [package]
 name = "propagon-wasm"
-version = "2.0.0-alpha.1"
+version = "3.0.0-alpha.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
