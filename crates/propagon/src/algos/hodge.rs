@@ -50,6 +50,8 @@ pub struct HodgeRank {
     /// Which skew-symmetric statistic each pair's comparisons aggregate into.
     pub flow: HodgeFlow,
     /// Maximum CG iterations.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Relative residual target.
     pub tolerance: f64,

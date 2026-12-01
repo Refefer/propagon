@@ -27,6 +27,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::dataset::AnnotatedPairsDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -43,7 +44,11 @@ pub struct CrowdBt {
     pub eta_prior_alpha: f64,
     /// Beta prior β.
     pub eta_prior_beta: f64,
-    /// Outer EM iteration cap.
+    /// Outer EM iteration cap. EM crawls along the flat direction that
+    /// trades annotator reliability against score spread, so thousands of
+    /// rounds on adversarial crowds are ordinary; rounds are cheap.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Relative change of the penalized log-likelihood that stops EM.
     pub tolerance: f64,
@@ -57,10 +62,26 @@ impl Default for CrowdBt {
             lambda: 0.5,
             eta_prior_alpha: 10.0,
             eta_prior_beta: 1.0,
-            iterations: 200,
+            iterations: 10_000,
             tolerance: 1e-8,
             inner_sweeps: 10,
         }
+    }
+}
+
+/// One Beta-prior term `coefficient · ln(value)` of the EM objective.
+///
+/// A flat prior side has coefficient 0 and contributes nothing, whatever
+/// the value: without that, a reliability estimated at exactly 0 or 1
+/// gives `0 · ln 0 = NaN`, the objective is NaN from then on, and the
+/// stopping rule can never fire. With a positive coefficient the MAP
+/// update keeps the value strictly inside (0, 1); the floor only guards
+/// rounding.
+fn prior_term(coefficient: f64, value: f64) -> f64 {
+    if coefficient == 0.0 {
+        0.0
+    } else {
+        coefficient * value.max(f64::MIN_POSITIVE).ln()
     }
 }
 
@@ -217,6 +238,8 @@ impl Ranker for CrowdBt {
         let progress = opts.progress;
         progress.start("em iterations", Some(self.iterations as u64));
 
+        let mut converged = false;
+
         for round in 0..self.iterations {
             // E-step: P(vote was truthful | data, current fit).
             for (v, &(k, w, l, x)) in votes.iter().enumerate() {
@@ -283,20 +306,28 @@ impl Ranker for CrowdBt {
             }
             // EM ascends the MAP objective, prior included.
             for &e in &eta {
-                ll += (self.eta_prior_alpha - 1.0) * e.ln()
-                    + (self.eta_prior_beta - 1.0) * (1.0 - e).max(f64::MIN_POSITIVE).ln();
+                ll += prior_term(self.eta_prior_alpha - 1.0, e)
+                    + prior_term(self.eta_prior_beta - 1.0, 1.0 - e);
             }
 
             progress.update(round as u64 + 1);
             progress.message(&format!("penalized loglik {ll:.6}"));
 
             if (ll - last_ll).abs() <= self.tolerance * ll.abs() {
+                converged = true;
                 break;
             }
             last_ll = ll;
         }
 
         progress.finish();
+        require_converged(
+            converged,
+            "crowd-bt",
+            self.iterations,
+            "em iterations",
+            self.tolerance,
+        )?;
 
         // Pin the global (s, η) ↔ (−s, 1−η) symmetry: annotators are on
         // balance truthful.
@@ -385,14 +416,14 @@ mod tests {
         }
     }
 
-    /// Likelihood ascent: more EM rounds never lose penalized likelihood.
+    /// Likelihood ascent: a tighter stopping tolerance means more EM
+    /// rounds, which never lose penalized likelihood.
     #[test]
     fn em_is_monotone() {
         let d = crowd();
-        let ll = |iterations: usize| {
+        let ll = |tolerance: f64| {
             let m = CrowdBt {
-                iterations,
-                tolerance: 0.0,
+                tolerance,
                 ..Default::default()
             }
             .fit(&d)
@@ -419,9 +450,20 @@ mod tests {
             ll
         };
 
-        let (l1, l4, l16) = (ll(1), ll(4), ll(16));
-        assert!(l4 >= l1 - 1e-9, "{l4} vs {l1}");
-        assert!(l16 >= l4 - 1e-9, "{l16} vs {l4}");
+        let (loose, mid, tight) = (ll(1e-2), ll(1e-5), ll(1e-9));
+        assert!(mid >= loose - 1e-9, "{mid} vs {loose}");
+        assert!(tight >= mid - 1e-9, "{tight} vs {mid}");
+    }
+
+    /// A budget too small for the tolerance is an error, not a silent
+    /// return of wherever EM happened to be.
+    #[test]
+    fn exhausted_budget_is_an_error() {
+        let algo = CrowdBt {
+            iterations: 5,
+            ..Default::default()
+        };
+        assert!(matches!(algo.fit(&crowd()), Err(Error::Numeric(_))));
     }
 
     #[test]

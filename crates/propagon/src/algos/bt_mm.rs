@@ -18,6 +18,7 @@ use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::algos::common::{max_relative_change, require_positive_weights};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
@@ -29,6 +30,8 @@ use crate::traits::{FitOptions, RankModel, Ranker};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BradleyTerryMM {
     /// Maximum MM sweeps.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Early-exit when the largest relative strength change in a sweep
     /// drops below this.
@@ -132,7 +135,7 @@ impl BradleyTerryMM {
                 self.tolerance,
                 |id| warm.and_then(|w| data.interner().name(id).and_then(|n| w.get(n)).copied()),
                 progress,
-            );
+            )?;
             sections.push(Section {
                 kind: SectionKind::Ranked,
                 entries,
@@ -398,7 +401,7 @@ fn mm_fit(
     tolerance: f64,
     warm_score: impl Fn(u32) -> Option<f64>,
     progress: &dyn crate::Progress,
-) -> Vec<(u32, f64)> {
+) -> Result<Vec<(u32, f64)>> {
     let members: HashSet<u32> = component.iter().copied().collect();
 
     let mut played: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -449,6 +452,8 @@ fn mm_fit(
     }
 
     progress.start("mm sweeps", Some(iterations as u64));
+    let mut converged = false;
+
     for iter in 0..iterations {
         std::mem::swap(&mut policy, &mut new_policy);
         new_policy.clear();
@@ -480,14 +485,16 @@ fn mm_fit(
             progress.message(&format!("error {err:0.3e}"));
         }
         if err < tolerance {
+            converged = true;
             break;
         }
     }
     progress.finish();
+    require_converged(converged, "btm-mm", iterations, "sweeps", tolerance)?;
 
     let mut out: Vec<(u32, f64)> = new_policy.into_iter().collect();
     out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    out
+    Ok(out)
 }
 
 /// What a model section contains.

@@ -84,7 +84,7 @@ impl SparseSymmetric {
     /// iteration cap is hit; with `center`, both `b` and every `A·p` are
     /// projected mean-zero so a Laplacian's constant kernel is handled. Errors
     /// on non-positive curvature (indefinite/asymmetric input) or on failing
-    /// to reach within 1000× the tolerance by the cap.
+    /// to reach the tolerance by the cap.
     fn cg(&self, b: &[f64], iterations: usize, tolerance: f64, center: bool) -> Result<Vec<f64>> {
         let n = b.len();
         let mut b = b.to_vec();
@@ -134,16 +134,17 @@ impl SparseSymmetric {
             }
         }
 
-        if rr.sqrt() <= tolerance * b_norm * 1e3 {
-            // Close enough to be useful; callers treat tolerance as a target,
-            // not a guarantee, and log the residual.
-            log::debug!("cg stopped at iteration cap, residual {:.3e}", rr.sqrt());
+        // The loop tests the residual before each step, so the last step's
+        // result is still unchecked here.
+        if rr.sqrt() <= tolerance * b_norm {
             return Ok(x);
         }
 
         Err(Error::Numeric(format!(
-            "conjugate gradients failed to converge: residual {:.3e} after {iterations} iterations",
-            rr.sqrt()
+            "conjugate gradients did not converge to tolerance {tolerance:e}: \
+             relative residual {:.3e} after {iterations} iterations; raise \
+             the budget or loosen the tolerance",
+            rr.sqrt() / b_norm
         )))
     }
 }

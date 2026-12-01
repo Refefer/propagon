@@ -24,6 +24,8 @@ use crate::traits::{FitOptions, Ranker};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Colley {
     /// Maximum CG iterations.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Relative residual target.
     pub tolerance: f64,

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::algos::bt_mm::{Section, SectionKind};
 use crate::algos::common::max_relative_change;
+use crate::algos::common::require_converged;
 use crate::dataset::RankingsDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -31,6 +32,8 @@ use crate::traits::{FitOptions, RankModel, Ranker};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlackettLuce {
     /// Maximum MM sweeps (Hunter's NASCAR fit needed ~26).
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Stop when the largest relative strength change in a sweep drops
     /// below this.
@@ -367,14 +370,25 @@ impl PlackettLuce {
                 gamma.iter_mut().for_each(|g| *g /= total);
             }
 
+            let mut converged = false;
+
             for sweep in 0..self.iterations {
                 let change = Self::mm_sweep(&comp_ballots, &w, &mut gamma);
                 progress.update(sweep as u64 + 1);
 
                 if change < self.tolerance {
+                    converged = true;
                     break;
                 }
             }
+
+            require_converged(
+                converged,
+                "plackett-luce",
+                self.iterations,
+                "sweeps",
+                self.tolerance,
+            )?;
 
             let mut entries: Vec<(u32, f64)> =
                 members.iter().map(|&id| (id, gamma[local[&id]])).collect();

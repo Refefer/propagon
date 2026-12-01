@@ -26,6 +26,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::algos::common::{
     game_links, impl_simple_score_model, max_relative_change, require_connected,
 };
@@ -51,6 +52,8 @@ pub struct TeamBradleyTerry {
     /// Member-to-team strength aggregation.
     pub aggregate: TeamAggregate,
     /// Maximum fixed-point sweeps.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Early exit when the largest relative strength change in a sweep
     /// drops below this.
@@ -192,6 +195,7 @@ impl Ranker for TeamBradleyTerry {
         };
 
         let mut pi = vec![1.0 / n as f64; n];
+        let mut converged = false;
 
         for iter in 0..self.iterations {
             // Stationarity fixed point, all entities from the previous sweep:
@@ -253,6 +257,7 @@ impl Ranker for TeamBradleyTerry {
                 progress.message(&format!("error {err:0.3e}"));
             }
             if err < self.tolerance {
+                converged = true;
                 break;
             }
         }
@@ -265,6 +270,16 @@ impl Ranker for TeamBradleyTerry {
                     .into(),
             ));
         }
+
+        // After the finiteness check: a NaN never passes the stopping test,
+        // and "non-finite" is the more useful thing to say about it.
+        require_converged(
+            converged,
+            "team-bt",
+            self.iterations,
+            "sweeps",
+            self.tolerance,
+        )?;
 
         Ok(TeamBtModel {
             params: *self,

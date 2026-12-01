@@ -19,6 +19,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::require_converged;
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -34,6 +35,8 @@ pub struct Keener {
     /// matters only when schedules are unequal.
     pub normalize_games: bool,
     /// Power-iteration budget.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// L1-change early-exit threshold.
     pub tolerance: f64,
@@ -135,6 +138,8 @@ impl Ranker for Keener {
         let mut r = vec![1.0 / n as f64; n];
         let mut next = vec![0.0; n];
 
+        let mut converged = false;
+
         for _ in 0..self.iterations {
             for (i, row) in rows.iter().enumerate() {
                 next[i] = row.iter().map(|&(j, a)| a * r[j as usize]).sum();
@@ -154,9 +159,18 @@ impl Ranker for Keener {
             std::mem::swap(&mut r, &mut next);
 
             if change < self.tolerance {
+                converged = true;
                 break;
             }
         }
+
+        require_converged(
+            converged,
+            "keener",
+            self.iterations,
+            "sweeps",
+            self.tolerance,
+        )?;
 
         Ok(KeenerModel {
             params: *self,

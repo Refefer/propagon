@@ -23,6 +23,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::algos::common::{impl_simple_score_model, require_positive_weights};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
@@ -38,6 +39,8 @@ pub struct RandomWalker {
     /// absorbing.
     pub p: f64,
     /// Maximum power-iteration sweeps.
+    /// Spending the whole budget without meeting `tolerance` is an
+    /// `Error::Numeric`, never a silent return of the last iterate.
     pub iterations: usize,
     /// Early exit when the L1 change per sweep drops below this.
     pub tolerance: f64,
@@ -116,10 +119,12 @@ impl Ranker for RandomWalker {
         }
 
         // Power iteration with implicit self-loops (rows sum to exactly 1).
-        let scores = parallel::run_scoped(opts, || {
+        let (converged, scores) = parallel::run_scoped(opts, || {
             let progress = opts.progress;
             progress.start("random-walker sweeps", Some(self.iterations as u64));
             let mut pi = vec![1.0 / n as f64; n];
+            let mut converged = false;
+
             for it in 0..self.iterations {
                 let frozen = &pi;
                 let mut next = parallel::par_map_indexed(n, |i| {
@@ -135,12 +140,20 @@ impl Ranker for RandomWalker {
                 pi = next;
                 progress.update(it as u64 + 1);
                 if delta < self.tolerance {
+                    converged = true;
                     break;
                 }
             }
             progress.finish();
-            pi
+            (converged, pi)
         });
+        require_converged(
+            converged,
+            "random-walker",
+            self.iterations,
+            "sweeps",
+            self.tolerance,
+        )?;
 
         Ok(RandomWalkerModel {
             params: *self,
