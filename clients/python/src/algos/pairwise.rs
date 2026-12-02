@@ -240,13 +240,15 @@ model_class!(EsRumModel, "EsRumModel", propagon::algos::EsRumModel);
 custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
     /// Configure ES-RUM. `distribution` is "gaussian" or "fixed-normal".
     #[new]
-    #[pyo3(signature = (*, distribution=None, passes=None, alpha=None, gamma=None, min_obs=None, prior=None, seed=None))]
+    #[pyo3(signature = (*, distribution=None, passes=None, alpha=None, gamma=None, sigma_shrinkage=None, virtual_games=None, min_obs=None, prior=None, seed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         distribution: Option<String>,
         passes: Option<usize>,
         alpha: Option<f64>,
         gamma: Option<f64>,
+        sigma_shrinkage: Option<f64>,
+        virtual_games: Option<f64>,
         min_obs: Option<usize>,
         prior: Option<usize>,
         seed: Option<u64>,
@@ -263,6 +265,12 @@ custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
         }
         if let Some(v) = gamma {
             p.gamma = v;
+        }
+        if let Some(v) = sigma_shrinkage {
+            p.sigma_shrinkage = v;
+        }
+        if let Some(v) = virtual_games {
+            p.virtual_games = v;
         }
         if let Some(v) = min_obs {
             p.min_obs = v;

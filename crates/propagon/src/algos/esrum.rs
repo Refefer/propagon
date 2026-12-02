@@ -14,10 +14,19 @@
 //! Identifiability caveat (v1-documented): the model is identified only up to
 //! location/scale; outputs are normalized and meaningful **relatively**.
 //!
-//! Gotchas: the search is stochastic and runs exactly `passes` passes — there
-//! is no fixed point to stop on, and the pass count also sets how fast the
-//! perturbation scale cools. An undefeated or winless entity has no finite
-//! likelihood optimum; only the `gamma` penalty keeps its μ bounded.
+//! Two regularizers keep sparse data from being overfit, and both fade as
+//! an entity accumulates games: `virtual_games` gives every entity a few
+//! results against an average opponent (so an undefeated entity's μ stays
+//! finite), and `sigma_shrinkage` pulls each σ toward the common spread (so
+//! a σ is only learned where the record supports it). Together they also
+//! pin the scale the likelihood leaves free, at a typical σ of 1.
+//!
+//! Gotchas: the search is stochastic and runs exactly `passes` passes per
+//! stage — there is no fixed point to stop on, and the pass count also sets
+//! how fast the perturbation scale cools. With `virtual_games = 0` an
+//! undefeated or winless entity has no finite likelihood optimum and only
+//! the weak `gamma` penalty bounds its μ; with `sigma_shrinkage = 0` too,
+//! `gamma` drives the common scale toward the σ floor.
 
 use std::collections::HashMap;
 
@@ -31,6 +40,7 @@ use crate::error::{Error, Result};
 use crate::interner::Interner;
 use crate::mathx;
 use crate::parallel;
+use crate::progress::Progress;
 use crate::state;
 use crate::traits::{FitOptions, RankModel, Ranker};
 
@@ -45,27 +55,29 @@ pub enum RumDistribution {
     FixedNormal,
 }
 
-impl RumDistribution {
-    fn bound(self, sigma: &mut f64) {
-        match self {
-            RumDistribution::Gaussian => *sigma = sigma.max(1e-5),
-            RumDistribution::FixedNormal => *sigma = 1.0,
-        }
-    }
-}
-
 /// ES-RUM parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EsRum {
     /// Whether per-entity variance is learned or pinned to 1.
     pub distribution: RumDistribution,
-    /// ES iterations.
+    /// ES passes per search stage. A fixed-variance fit is one stage; a
+    /// Gaussian fit runs two (means with σ pinned, then means and σ
+    /// together), so it costs `2 · passes`.
     pub passes: usize,
     /// Initial perturbation scale (decays on stagnation).
     pub alpha: f64,
     /// Penalty weight on each entity's `sqrt(μ² + σ²)`, added to its
     /// negative log-likelihood.
     pub gamma: f64,
+    /// Pull of each entity's σ toward the common spread: adds
+    /// `sigma_shrinkage · (ln σ)²` per entity. Entities with many games
+    /// overcome it, sparse ones stay near σ = 1; 0 leaves σ free.
+    pub sigma_shrinkage: f64,
+    /// Virtual wins — and as many losses — each entity is given against an
+    /// average opponent (μ = 0, σ = 1). Keeps an undefeated or winless
+    /// entity's μ finite, and fades as real games accumulate; 0 turns it
+    /// off.
+    pub virtual_games: f64,
     /// Entities with fewer comparisons than this are dropped from output.
     pub min_obs: usize,
     /// Pseudo-count smoothing added to every pairwise record.
@@ -81,45 +93,13 @@ impl Default for EsRum {
             passes: 100,
             alpha: 1.0,
             gamma: 1e-3,
+            sigma_shrinkage: SIGMA_SHRINKAGE_DEFAULT,
+            virtual_games: VIRTUAL_GAMES_DEFAULT,
             min_obs: 1,
             prior: 0,
             seed: 2019,
         }
     }
-}
-
-/// Predicted win rates are kept this far from 0 and 1 so that an upset
-/// against a near-deterministic prediction costs a large but finite
-/// log-likelihood (the initial policy starts with σ ≈ 0).
-const RATE_FLOOR: f64 = 1e-12;
-
-/// Which of a pass's two perturbation phases a random stream feeds.
-#[derive(Clone, Copy)]
-enum Phase {
-    Individual,
-    Group,
-}
-
-/// Derives an independent RNG seed for one `(phase, pass, slot)` so that no
-/// two perturbation draws in a fit share a stream.
-///
-/// Folds the three coordinates into the base seed through the SplitMix64
-/// finalizer; adding them to the seed directly would hand neighbouring
-/// entities and consecutive passes the same draws.
-fn stream_seed(base: u64, phase: Phase, pass: usize, slot: usize) -> u64 {
-    let tag = match phase {
-        Phase::Individual => 1,
-        Phase::Group => 2,
-    };
-
-    [tag, pass as u64, slot as u64]
-        .into_iter()
-        .fold(base, |h, part| {
-            let mut z = h.wrapping_add(0x9E37_79B9_7F4A_7C15).wrapping_add(part);
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        })
 }
 
 /// Aggregated comparison graph: `comps[i]` lists `(opponent, wins_of_i, games)`
@@ -128,6 +108,31 @@ fn stream_seed(base: u64, phase: Phase, pass: usize, slot: usize) -> u64 {
 type CompGraph = Vec<Vec<(usize, (f64, f64))>>;
 
 impl EsRum {
+    /// Rejects parameter values outside their documented domains (NaN
+    /// included — the comparisons are written to fail on it).
+    fn validate(&self) -> Result<()> {
+        if !(self.alpha > 0.0 && self.alpha.is_finite()) {
+            return Err(Error::InvalidInput(format!(
+                "es-rum alpha must be positive, got {}",
+                self.alpha
+            )));
+        }
+
+        for (name, value) in [
+            ("gamma", self.gamma),
+            ("sigma_shrinkage", self.sigma_shrinkage),
+            ("virtual_games", self.virtual_games),
+        ] {
+            if !(value >= 0.0 && value.is_finite()) {
+                return Err(Error::InvalidInput(format!(
+                    "es-rum {name} must be non-negative, got {value}"
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
     /// Aggregates rows into per-entity opponent records, each seeded with
     /// the `prior` pseudo-count (`prior` wins out of `2 · prior` games).
     fn build_graph(&self, data: &PairwiseDataset) -> CompGraph {
@@ -153,7 +158,8 @@ impl EsRum {
             .collect()
     }
 
-    /// v1 initial policy: rank by mean win rate, place μ at normal quantiles.
+    /// Starting point: rank by mean win rate and place μ at normal
+    /// quantiles, with every σ at the common spread of 1.
     fn initial_policy(&self, graph: &CompGraph) -> Vec<[f64; 2]> {
         let mut rates: Vec<(usize, f64)> = graph
             .iter()
@@ -166,46 +172,144 @@ impl EsRum {
             .collect();
         rates.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
-        let mut policy = vec![[0.0, 0.0]; graph.len()];
+        let mut policy = vec![[0.0, 1.0]; graph.len()];
         for (rank, (idx, _)) in rates.into_iter().enumerate() {
-            policy[idx] = [
-                mathx::norm_ppf((rank + 1) as f64 / (policy.len() + 2) as f64),
-                1e-5,
-            ];
+            policy[idx][0] = mathx::norm_ppf((rank + 1) as f64 / (policy.len() + 2) as f64);
         }
         policy
     }
+}
 
-    /// Fitness of one entity's `(μ, σ)` against its comparison record
-    /// (lower is better): the negative binomial log-likelihood of its wins
-    /// and losses against each opponent, plus the `gamma` penalty on the
-    /// size of `(μ, σ)`.
+/// Default `sigma_shrinkage`.
+const SIGMA_SHRINKAGE_DEFAULT: f64 = 3.0;
+
+/// Default `virtual_games`.
+const VIRTUAL_GAMES_DEFAULT: f64 = 1.0;
+
+/// Predicted win rates are kept this far from 0 and 1 so that an upset
+/// against a near-deterministic prediction costs a large but finite
+/// log-likelihood.
+const RATE_FLOOR: f64 = 1e-12;
+
+/// Negative log-likelihood of `wins` out of `games` at a predicted `rate`.
+fn binomial_nll(rate: f64, wins: f64, games: f64) -> f64 {
+    let rate = rate.clamp(RATE_FLOOR, 1.0 - RATE_FLOOR);
+    -(wins * rate.ln() + (games - wins) * (1.0 - rate).ln())
+}
+
+/// Which search stage a fit is in.
+#[derive(Clone, Copy)]
+enum Stage {
+    /// Variances pinned to 1; only the means move.
+    Means,
+    /// Means and variances move together.
+    Variances,
+}
+
+/// Which of a pass's two perturbation phases a random stream feeds.
+#[derive(Clone, Copy)]
+enum Phase {
+    Individual,
+    Group,
+}
+
+/// Derives an independent RNG seed for one `(stage, phase, pass, slot)` so
+/// that no two perturbation draws in a fit share a stream.
+///
+/// Folds the coordinates into the base seed through the SplitMix64
+/// finalizer; adding them to the seed directly would hand neighbouring
+/// entities and consecutive passes the same draws.
+fn stream_seed(base: u64, stage: Stage, phase: Phase, pass: usize, slot: usize) -> u64 {
+    let stage = match stage {
+        Stage::Means => 1,
+        Stage::Variances => 2,
+    };
+    let phase = match phase {
+        Phase::Individual => 1,
+        Phase::Group => 2,
+    };
+
+    [stage, phase, pass as u64, slot as u64]
+        .into_iter()
+        .fold(base, |h, part| {
+            let mut z = h.wrapping_add(0x9E37_79B9_7F4A_7C15).wrapping_add(part);
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        })
+}
+
+fn decay_weights(k: usize) -> Vec<f64> {
+    let mut w: Vec<f64> = (0..k).map(|i| 1.0 / ((i + 2) as f64).ln()).collect();
+    let s: f64 = w.iter().sum();
+    w.iter_mut().for_each(|x| *x /= s);
+    w
+}
+
+/// One stage of the evolution-strategy search over a comparison graph.
+struct Search<'a> {
+    params: &'a EsRum,
+    stage: Stage,
+    graph: &'a CompGraph,
+}
+
+impl Search<'_> {
+    /// The spread an entity's stored σ stands for in this stage.
+    fn sigma(&self, raw: f64) -> f64 {
+        match (self.stage, self.params.distribution) {
+            (Stage::Means, _) | (_, RumDistribution::FixedNormal) => 1.0,
+            (Stage::Variances, RumDistribution::Gaussian) => raw.max(1e-5),
+        }
+    }
+
+    /// Negative binomial log-likelihood of one entity's record against each
+    /// of its opponents, given everyone else's `(μ, σ)` in `all`.
+    fn nll(&self, dist: &[f64; 2], comps: &[(usize, (f64, f64))], all: &[[f64; 2]]) -> f64 {
+        let s_sigma = self.sigma(dist[1]);
+
+        comps
+            .iter()
+            .map(|(o_idx, (wins, n))| {
+                let [e_mu, e_sigma] = all[*o_idx];
+                let spread = s_sigma + self.sigma(e_sigma);
+                binomial_nll(mathx::norm_cdf((dist[0] - e_mu) / spread), *wins, *n)
+            })
+            .sum()
+    }
+
+    /// Everything in an entity's fitness that is not data: the `gamma`
+    /// penalty on the size of `(μ, σ)`, the pull of `ln σ` toward the
+    /// common spread, and the virtual games against an average opponent.
     ///
-    /// A proper scoring rule, unlike the absolute win-rate gap it replaces:
+    /// The last two are what pin the model's free scale: the likelihood is
+    /// unchanged when every μ and σ is multiplied by a constant, and both
+    /// terms are smallest when the typical σ is 1.
+    fn penalty(&self, dist: &[f64; 2]) -> f64 {
+        let p = self.params;
+        let (mu, sigma) = (dist[0], self.sigma(dist[1]));
+        let log_sigma = sigma.ln();
+        let vs_average = mathx::norm_cdf(mu / (sigma + 1.0));
+
+        p.gamma * (mu * mu + sigma * sigma).sqrt()
+            + p.sigma_shrinkage * log_sigma * log_sigma
+            + binomial_nll(vs_average, p.virtual_games, 2.0 * p.virtual_games)
+    }
+
+    /// Fitness of one entity's `(μ, σ)` with the rest held at `all` (lower
+    /// is better): its negative log-likelihood plus its penalties.
+    ///
+    /// A proper scoring rule, unlike the absolute win-rate gap v1 used:
     /// that one is minimized by predicting 0 or 1 for any pair with only a
     /// game or two, which made sparse fits wildly overconfident.
     fn score(&self, dist: &[f64; 2], comps: &[(usize, (f64, f64))], all: &[[f64; 2]]) -> f64 {
-        let s_mu = dist[0];
-        let mut s_sigma = dist[1];
-        self.distribution.bound(&mut s_sigma);
-
-        let nll = comps
-            .iter()
-            .map(|(o_idx, (wins, n))| {
-                let [e_mu, mut e_sigma] = all[*o_idx];
-                self.distribution.bound(&mut e_sigma);
-                let rate = mathx::norm_cdf((s_mu - e_mu) / (s_sigma + e_sigma))
-                    .clamp(RATE_FLOOR, 1.0 - RATE_FLOOR);
-                -(*wins * rate.ln() + (*n - *wins) * (1.0 - rate).ln())
-            })
-            .sum::<f64>();
-
-        nll + self.gamma * (s_mu * s_mu + s_sigma * s_sigma).sqrt()
+        self.nll(dist, comps, all) + self.penalty(dist)
     }
 
-    fn score_all(&self, policy: &[[f64; 2]], graph: &CompGraph) -> f64 {
+    /// The penalized negative log-likelihood of a whole policy. Each pair
+    /// appears in both entities' records, so the data terms are halved.
+    fn score_all(&self, policy: &[[f64; 2]]) -> f64 {
         parallel::par_map_indexed(policy.len(), |idx| {
-            self.score(&policy[idx], &graph[idx], policy)
+            0.5 * self.nll(&policy[idx], &self.graph[idx], policy) + self.penalty(&policy[idx])
         })
         .into_iter()
         .sum()
@@ -216,15 +320,14 @@ impl EsRum {
     fn tune_individuals(
         &self,
         policy: &[[f64; 2]],
-        graph: &CompGraph,
         out: &mut [[f64; 2]],
         normal: &Normal<f64>,
         it: usize,
     ) {
         let weights = decay_weights(3);
         parallel::par_for_each_mut(out, |c_idx, candidate| {
-            let comps = &graph[c_idx];
-            let seed = stream_seed(self.seed, Phase::Individual, it, c_idx);
+            let comps = &self.graph[c_idx];
+            let seed = stream_seed(self.params.seed, self.stage, Phase::Individual, it, c_idx);
             let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
 
             let mut grads: Vec<(f64, [f64; 2])> = (0..20)
@@ -249,117 +352,148 @@ impl EsRum {
             *candidate = if new > old { policy[c_idx] } else { next };
         });
     }
-}
 
-fn decay_weights(k: usize) -> Vec<f64> {
-    let mut w: Vec<f64> = (0..k).map(|i| 1.0 / ((i + 2) as f64).ln()).collect();
-    let s: f64 = w.iter().sum();
-    w.iter_mut().for_each(|x| *x /= s);
-    w
+    /// Population-level step: perturbs the whole policy `n_gradients` times
+    /// and writes the blend of the best `weights.len()` into `out`.
+    fn blend_population(
+        &self,
+        policy: &[[f64; 2]],
+        out: &mut [[f64; 2]],
+        normal: &Normal<f64>,
+        weights: &[f64],
+        n_gradients: usize,
+        it: usize,
+    ) {
+        let mut gradients: Vec<(f64, Vec<[f64; 2]>)> =
+            parallel::par_map_indexed(n_gradients, |idx| {
+                let seed = stream_seed(self.params.seed, self.stage, Phase::Group, it, idx);
+                let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+                let grad: Vec<[f64; 2]> = policy
+                    .iter()
+                    .map(|p| {
+                        [
+                            p[0] + normal.sample(&mut rng),
+                            p[1] + normal.sample(&mut rng),
+                        ]
+                    })
+                    .collect();
+                (self.score_all(&grad), grad)
+            });
+        gradients.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        for (p_idx, arr) in out.iter_mut().enumerate() {
+            let base = policy[p_idx];
+            let mut next = base;
+            for (w, (_, g)) in weights.iter().zip(gradients.iter()) {
+                next[0] += w * (g[p_idx][0] - base[0]);
+                next[1] += w * (g[p_idx][1] - base[1]);
+            }
+            *arr = next;
+        }
+    }
+
+    /// Runs `passes` passes from `policy` and returns the best policy
+    /// found, with every σ resolved to the spread it stands for. Each pass tunes entities one by one and, when that fails to
+    /// improve the total, tries a population-level step (v1's gating); a
+    /// phase that fails cools its own perturbation scale.
+    fn run(&self, mut policy: Vec<[f64; 2]>, progress: &dyn Progress, done: u64) -> Vec<[f64; 2]> {
+        let p = self.params;
+        let n_gradients = ((self.graph.len() as f64).powf(0.7).max(100.0)) as usize;
+        let n_children = ((n_gradients as f64 / 10.0).max(3.0)) as usize;
+        let weights = decay_weights(n_children);
+
+        let decay_rate = ((p.alpha / 100.0).ln() / p.passes as f64).exp();
+        let mut last_loss = self.score_all(&policy);
+        let mut sigma_group = p.alpha;
+        let mut sigma_indiv = p.alpha;
+        let mut new_policy = policy.clone();
+
+        for it in 0..p.passes {
+            // Sigmas stay positive (alpha > 0 was validated, decay > 0), so
+            // these constructions cannot fail; the breaks degrade to "stop
+            // optimizing" rather than panic if they somehow did.
+            let Ok(indiv_normal) = Normal::new(0.0, sigma_indiv) else {
+                break;
+            };
+
+            self.tune_individuals(&policy, &mut new_policy, &indiv_normal, it);
+            let mut new_score = self.score_all(&new_policy);
+
+            if new_score < last_loss {
+                std::mem::swap(&mut policy, &mut new_policy);
+                last_loss = new_score;
+            } else {
+                sigma_indiv *= decay_rate;
+            }
+
+            if last_loss != new_score {
+                let Ok(normal) = Normal::new(0.0, sigma_group) else {
+                    break;
+                };
+                self.blend_population(&policy, &mut new_policy, &normal, &weights, n_gradients, it);
+
+                new_score = self.score_all(&new_policy);
+                if new_score < last_loss {
+                    std::mem::swap(&mut policy, &mut new_policy);
+                    last_loss = new_score;
+                } else {
+                    sigma_group *= decay_rate;
+                }
+            }
+
+            progress.update(done + it as u64 + 1);
+            progress.message(&format!(
+                "best {last_loss:0.5}, σ_ind {sigma_indiv:0.3}, σ_grp {sigma_group:0.3}"
+            ));
+        }
+
+        // The stored σ only means something through `sigma`: a pinned stage
+        // lets it drift unobserved, and the next stage must not start from
+        // that drift.
+        for entry in &mut policy {
+            entry[1] = self.sigma(entry[1]);
+        }
+
+        policy
+    }
 }
 
 impl Ranker for EsRum {
     type Data = PairwiseDataset;
     type Model = EsRumModel;
 
+    /// Fits the means with every σ pinned to 1, then — in Gaussian mode —
+    /// frees σ and continues from there, so the variance search starts from
+    /// a sensible ranking instead of from win-rate quantiles.
     fn fit_opts(&self, data: &PairwiseDataset, opts: &FitOptions<'_>) -> Result<EsRumModel> {
         if data.is_empty() {
             return Err(Error::EmptyDataset);
         }
-        if self.alpha <= 0.0 || self.alpha.is_nan() {
-            return Err(Error::InvalidInput(format!(
-                "es-rum alpha must be positive, got {}",
-                self.alpha
-            )));
-        }
+        self.validate()?;
+
         let progress = opts.progress;
         let graph = self.build_graph(data);
-        let n_vocab = graph.len();
+        let stages: &[Stage] = match self.distribution {
+            RumDistribution::FixedNormal => &[Stage::Means],
+            RumDistribution::Gaussian => &[Stage::Means, Stage::Variances],
+        };
+        progress.start("es-rum passes", Some((stages.len() * self.passes) as u64));
 
-        let mut policy = self.initial_policy(&graph);
-        let n_gradients = ((n_vocab as f64).powf(0.7).max(100.0)) as usize;
-        let n_children = ((n_gradients as f64 / 10.0).max(3.0)) as usize;
-        let weights = decay_weights(n_children);
-
-        let decay_rate = ((self.alpha / 100.0).ln() / self.passes as f64).exp();
-        let mut last_loss = self.score_all(&policy, &graph);
-        let mut sigma_group = self.alpha;
-        let mut sigma_indiv = self.alpha;
-
-        let mut new_policy = policy.clone();
-        progress.start("es-rum passes", Some(self.passes as u64));
-
-        parallel::run_scoped(opts, || {
-            for it in 0..self.passes {
-                // Sigmas stay positive (alpha > 0 was validated, decay > 0),
-                // so these constructions cannot fail; the breaks degrade to
-                // "stop optimizing" rather than panic if they somehow did.
-                let Ok(indiv_normal) = Normal::new(0.0, sigma_indiv) else {
-                    break;
+        let policy = parallel::run_scoped(opts, || {
+            let mut policy = self.initial_policy(&graph);
+            for (idx, stage) in stages.iter().enumerate() {
+                let search = Search {
+                    params: self,
+                    stage: *stage,
+                    graph: &graph,
                 };
-
-                // Phase 1: per-entity tuning.
-                self.tune_individuals(&policy, &graph, &mut new_policy, &indiv_normal, it);
-                let mut new_score = self.score_all(&new_policy, &graph);
-
-                if new_score < last_loss {
-                    std::mem::swap(&mut policy, &mut new_policy);
-                    last_loss = new_score;
-                } else {
-                    sigma_indiv *= decay_rate;
-                }
-
-                // Phase 2: population-level perturbations (v1 gating).
-                if last_loss != new_score {
-                    let Ok(normal) = Normal::new(0.0, sigma_group) else {
-                        break;
-                    };
-                    let frozen = &policy;
-                    let mut gradients: Vec<(f64, Vec<[f64; 2]>)> =
-                        parallel::par_map_indexed(n_gradients, |idx| {
-                            let seed = stream_seed(self.seed, Phase::Group, it, idx);
-                            let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
-                            let grad: Vec<[f64; 2]> = frozen
-                                .iter()
-                                .map(|p| {
-                                    [
-                                        p[0] + normal.sample(&mut rng),
-                                        p[1] + normal.sample(&mut rng),
-                                    ]
-                                })
-                                .collect();
-                            (self.score_all(&grad, &graph), grad)
-                        });
-                    gradients.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-                    for (p_idx, arr) in new_policy.iter_mut().enumerate() {
-                        let base = policy[p_idx];
-                        let mut next = base;
-                        for (w, (_, g)) in weights.iter().zip(gradients.iter().take(n_children)) {
-                            next[0] += w * (g[p_idx][0] - base[0]);
-                            next[1] += w * (g[p_idx][1] - base[1]);
-                        }
-                        *arr = next;
-                    }
-
-                    new_score = self.score_all(&new_policy, &graph);
-                    if new_score < last_loss {
-                        std::mem::swap(&mut policy, &mut new_policy);
-                        last_loss = new_score;
-                    } else {
-                        sigma_group *= decay_rate;
-                    }
-                }
-
-                progress.update(it as u64 + 1);
-                progress.message(&format!(
-                    "best {last_loss:0.5}, σ_ind {sigma_indiv:0.3}, σ_grp {sigma_group:0.3}"
-                ));
+                policy = search.run(policy, progress, (idx * self.passes) as u64);
             }
+            policy
         });
         progress.finish();
 
-        // Bound, filter by min_obs, and normalize (location/scale free).
+        // Filter by min_obs and normalize (location/scale free).
         let keep: Vec<bool> = graph
             .iter()
             .map(|comps| comps.iter().map(|(_, (_, n))| n).sum::<f64>() >= self.min_obs as f64)
@@ -371,12 +505,8 @@ impl Ranker for EsRum {
             if !kept {
                 continue;
             }
-            let mut mu = policy[idx][0];
-            let mut sigma = policy[idx][1];
-            self.distribution.bound(&mut sigma);
-            let _ = &mut mu;
             names.intern(data.interner().resolve(idx as u32));
-            entries.push([mu, sigma]);
+            entries.push(policy[idx]);
         }
         if entries.is_empty() {
             return Err(Error::InvalidInput(
@@ -547,6 +677,24 @@ mod tests {
         assert_eq!(buf, buf2);
     }
 
+    fn search<'a>(params: &'a EsRum, graph: &'a CompGraph) -> Search<'a> {
+        Search {
+            params,
+            stage: Stage::Variances,
+            graph,
+        }
+    }
+
+    /// No regularization at all: the pure likelihood search.
+    fn unregularized() -> EsRum {
+        EsRum {
+            gamma: 0.0,
+            sigma_shrinkage: 0.0,
+            virtual_games: 0.0,
+            ..Default::default()
+        }
+    }
+
     /// The fitness is the negative log-likelihood, not a win-rate gap: an
     /// even matchup split 1–1 costs `2·ln 2`, plus the `gamma` penalty on
     /// `sqrt(μ² + σ²) = 1` for (μ, σ) = (0, 1).
@@ -554,21 +702,129 @@ mod tests {
     fn score_is_the_penalized_negative_log_likelihood() {
         let algo = EsRum {
             gamma: 0.5,
-            ..Default::default()
+            ..unregularized()
         };
+        let graph = CompGraph::new();
         let policy = [[0.0, 1.0], [0.0, 1.0]];
-        let got = algo.score(&policy[0], &[(1, (1.0, 2.0))], &policy);
+        let got = search(&algo, &graph).score(&policy[0], &[(1, (1.0, 2.0))], &policy);
         assert!((got - (2.0 * 2f64.ln() + 0.5)).abs() < 1e-12, "{got}");
     }
 
     /// A lone upset against a certain prediction is a large finite cost, so
-    /// the search can still compare candidates from the σ ≈ 0 start.
+    /// the search can still compare candidates.
     #[test]
     fn certain_predictions_cost_a_finite_amount() {
-        let algo = EsRum::default();
+        let algo = unregularized();
+        let graph = CompGraph::new();
         let policy = [[-50.0, 1e-5], [50.0, 1e-5]];
-        let got = algo.score(&policy[0], &[(1, (1.0, 1.0))], &policy);
+        let got = search(&algo, &graph).score(&policy[0], &[(1, (1.0, 1.0))], &policy);
         assert!(got.is_finite() && got > 20.0, "{got}");
+    }
+
+    /// Hand values for the two regularizers at (μ, σ) = (0, e):
+    /// shrinkage 2·(ln e)² = 2, and 0.5 virtual wins plus 0.5 losses against
+    /// an even opponent cost 1·ln 2.
+    #[test]
+    fn penalties_match_hand_values() {
+        let graph = CompGraph::new();
+        let point = [0.0, std::f64::consts::E];
+
+        let shrink = EsRum {
+            sigma_shrinkage: 2.0,
+            ..unregularized()
+        };
+        assert!((search(&shrink, &graph).penalty(&point) - 2.0).abs() < 1e-12);
+
+        let anchored = EsRum {
+            virtual_games: 0.5,
+            ..unregularized()
+        };
+        let got = search(&anchored, &graph).penalty(&point);
+        assert!((got - 2f64.ln()).abs() < 1e-12, "{got}");
+    }
+
+    /// The total counts each pair once: two entities splitting 1–1 at even
+    /// strength cost `2·ln 2`, not twice that.
+    #[test]
+    fn total_counts_each_pair_once() {
+        let algo = unregularized();
+        let graph: CompGraph = vec![vec![(1, (1.0, 2.0))], vec![(0, (1.0, 2.0))]];
+        let got = search(&algo, &graph).score_all(&[[0.0, 1.0], [0.0, 1.0]]);
+        assert!((got - 2.0 * 2f64.ln()).abs() < 1e-12, "{got}");
+    }
+
+    fn sweep() -> PairwiseDataset {
+        let mut d = PairwiseDataset::new();
+        for _ in 0..3 {
+            d.push("champ", "mid", 1.0);
+            d.push("mid", "low", 1.0);
+        }
+        d.push("low", "mid", 1.0);
+        d
+    }
+
+    /// An undefeated entity has no finite likelihood optimum; the virtual
+    /// games against an average opponent keep its lead modest, where the
+    /// unanchored fit lets it run away.
+    #[test]
+    fn virtual_games_bound_an_undefeated_entity() {
+        let gap = |algo: EsRum| {
+            let m = algo.fit(&sweep()).unwrap();
+            let s: HashMap<&str, f64> = m.scores().collect();
+            s["champ"] - s["mid"]
+        };
+        let fixed = EsRum {
+            distribution: RumDistribution::FixedNormal,
+            ..Default::default()
+        };
+
+        let anchored = gap(fixed);
+        let free = gap(EsRum {
+            virtual_games: 0.0,
+            ..fixed
+        });
+        assert!(anchored < 4.0, "anchored gap {anchored}");
+        assert!(free > 2.0 * anchored, "free {free} vs anchored {anchored}");
+    }
+
+    /// Strong shrinkage holds every σ at the common spread, so the Gaussian
+    /// fit reports the same σ for everyone.
+    #[test]
+    fn strong_shrinkage_equalizes_sigma() {
+        let m = EsRum {
+            sigma_shrinkage: 1e6,
+            passes: 50,
+            ..Default::default()
+        }
+        .fit(&data())
+        .unwrap();
+        for (name, _, sigma) in m.distributions() {
+            assert!((sigma - 1.0).abs() < 0.01, "{name}: σ = {sigma}");
+        }
+    }
+
+    #[test]
+    fn invalid_params_are_rejected() {
+        for algo in [
+            EsRum {
+                alpha: 0.0,
+                ..Default::default()
+            },
+            EsRum {
+                gamma: -1.0,
+                ..Default::default()
+            },
+            EsRum {
+                sigma_shrinkage: f64::NAN,
+                ..Default::default()
+            },
+            EsRum {
+                virtual_games: -0.5,
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(algo.fit(&data()), Err(Error::InvalidInput(_))));
+        }
     }
 
     /// With variances pinned, the model is Thurstone-Mosteller on a doubled
@@ -582,8 +838,7 @@ mod tests {
         let es = EsRum {
             distribution: RumDistribution::FixedNormal,
             passes: 300,
-            gamma: 0.0,
-            ..Default::default()
+            ..unregularized()
         }
         .fit(&d)
         .unwrap();
@@ -599,14 +854,17 @@ mod tests {
     }
 
     /// Every perturbation stream in a fit is distinct: neighbouring
-    /// entities, consecutive passes and the two phases never share a seed.
+    /// entities, consecutive passes, the two phases and the two stages never
+    /// share a seed.
     #[test]
     fn perturbation_streams_do_not_collide() {
         let mut seen = std::collections::HashSet::new();
-        for phase in [Phase::Individual, Phase::Group] {
-            for pass in 0..50 {
-                for slot in 0..50 {
-                    assert!(seen.insert(stream_seed(2019, phase, pass, slot)));
+        for stage in [Stage::Means, Stage::Variances] {
+            for phase in [Phase::Individual, Phase::Group] {
+                for pass in 0..40 {
+                    for slot in 0..40 {
+                        assert!(seen.insert(stream_seed(2019, stage, phase, pass, slot)));
+                    }
                 }
             }
         }

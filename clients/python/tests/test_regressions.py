@@ -420,3 +420,29 @@ def test_bradley_terry_sgd_descends_to_the_mle():
 def test_bradley_terry_sgd_raises_when_the_budget_runs_out():
     with pytest.raises(pg.NumericError, match="did not converge"):
         pg.BradleyTerryLR(passes=10).fit(_uneven_pairs())
+
+
+def test_es_rum_virtual_games_bound_an_undefeated_entity():
+    # An undefeated entity has no finite likelihood optimum; the default
+    # virtual games against an average opponent keep its lead modest.
+    d = pg.PairwiseDataset()
+    for _ in range(3):
+        d.push("champ", "mid")
+        d.push("mid", "low")
+    d.push("low", "mid")
+
+    def gap(**kw):
+        s = pg.EsRum(distribution="fixed-normal", **kw).fit(d).scores()
+        return s["champ"] - s["mid"]
+
+    assert gap() < 4.0
+    assert gap(virtual_games=0.0) > 2.0 * gap()
+
+
+def test_es_rum_rejects_negative_regularizers():
+    d = pg.PairwiseDataset()
+    d.push("a", "b")
+    d.push("b", "a")
+    for kw in ({"sigma_shrinkage": -1.0}, {"virtual_games": -1.0}):
+        with pytest.raises(pg.InvalidInputError):
+            pg.EsRum(**kw).fit(d)

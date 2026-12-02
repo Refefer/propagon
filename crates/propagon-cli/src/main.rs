@@ -435,7 +435,7 @@ fn tournament_cmd() -> Command {
                 .about("Gaussian random-utility model, fit by likelihood via evolution strategies")
                 .arg(opt_def::<usize>(
                     "passes",
-                    "ES iterations",
+                    "ES passes per stage (a learned-variance fit runs two stages)",
                     EsRum::default().passes,
                 ))
                 .arg(opt_def::<f64>(
@@ -447,6 +447,16 @@ fn tournament_cmd() -> Command {
                     "gamma",
                     "Penalty on the size of each entity's (mu, sigma)",
                     EsRum::default().gamma,
+                ))
+                .arg(opt_def::<f64>(
+                    "sigma-shrinkage",
+                    "Pull of each sigma toward the common spread (0 leaves sigma free)",
+                    EsRum::default().sigma_shrinkage,
+                ))
+                .arg(opt_def::<f64>(
+                    "virtual-games",
+                    "Virtual wins, and as many losses, against an average opponent (0 = off)",
+                    EsRum::default().virtual_games,
                 ))
                 .arg(opt_def::<usize>(
                     "min-obs",
@@ -1993,6 +2003,8 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
             set(sm, "passes", &mut es.passes);
             set(sm, "alpha", &mut es.alpha);
             set(sm, "gamma", &mut es.gamma);
+            set(sm, "sigma-shrinkage", &mut es.sigma_shrinkage);
+            set(sm, "virtual-games", &mut es.virtual_games);
             set(sm, "min-obs", &mut es.min_obs);
             set(sm, "prior", &mut es.prior);
             set(sm, "seed", &mut es.seed);

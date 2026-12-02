@@ -781,6 +781,8 @@ interface pairwise {
         passes: option<u32>,
         alpha: option<f64>,
         gamma: option<f64>,
+        sigma-shrinkage: option<f64>,
+        virtual-games: option<f64>,
         min-obs: option<u32>,
         prior: option<u32>,
         seed: option<u64>,
