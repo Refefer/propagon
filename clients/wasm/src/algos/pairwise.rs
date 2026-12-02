@@ -89,7 +89,8 @@ fn btm_lr_build(p: BradleyTerryLrParams) -> Result<BradleyTerryLR, Error> {
         scalar {
             alpha,
             decay,
-            thrifty
+            thrifty,
+            tolerance
         },
         usize { passes }
     ))
@@ -263,7 +264,7 @@ fn kemeny_build(p: KemenyParams) -> Result<Kemeny, Error> {
     Ok(a)
 }
 fn lsr_build(p: LsrParams) -> Result<Lsr, Error> {
-    let mut a = merge_params!(p, Lsr, scalar { seed });
+    let mut a = merge_params!(p, Lsr, scalar { seed, tolerance });
     if let Some(s) = p.estimator {
         a.estimator = unit_enum(&s, "estimator")?;
     }

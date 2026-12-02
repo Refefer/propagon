@@ -19,7 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, require_converged};
 use crate::dataset::{GraphDataset, GraphView};
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -63,8 +63,14 @@ pub enum Teleport {
 pub struct PageRank {
     /// Probability the surfer follows an edge rather than teleporting.
     pub damping: f64,
-    /// Number of power-iteration passes.
+    /// Power-iteration budget. Spending it all without meeting
+    /// `tolerance` is an `Error::Numeric`, never a silent return of the
+    /// last iterate.
     pub iterations: usize,
+    /// Stop once the L1 change of the score vector in one pass drops
+    /// below this. The change shrinks by about `damping` per pass, so the
+    /// default takes roughly 170 passes at `damping = 0.85`.
+    pub tolerance: f64,
     /// How mass at sink nodes (no outgoing edges) is handled.
     pub sink: Sink,
     /// Where the surfer restarts (uniform, or concentrated on seeds).
@@ -75,7 +81,8 @@ impl Default for PageRank {
     fn default() -> Self {
         Self {
             damping: 0.85,
-            iterations: 10,
+            iterations: 1000,
+            tolerance: 1e-12,
             sink: Sink::Reverse,
             teleport: Teleport::Uniform,
         }
@@ -181,6 +188,8 @@ impl PageRank {
             Some(v) => v.clone(),
         };
         let mut next = vec![0.0f64; n];
+        let mut converged = false;
+
         for _ in 0..self.iterations {
             next.iter_mut().for_each(|v| *v = 0.0);
 
@@ -241,8 +250,24 @@ impl PageRank {
                     }
                 }
             }
+            let change: f64 = policy.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
             std::mem::swap(&mut policy, &mut next);
+
+            if change < self.tolerance {
+                converged = true;
+                break;
+            }
         }
+
+        // At damping 1 there is no teleport to break a periodic graph's
+        // oscillation, which is the usual way to land here.
+        require_converged(
+            converged,
+            "page-rank",
+            self.iterations,
+            "passes",
+            self.tolerance,
+        )?;
 
         Ok(PageRankModel {
             params: self.clone(),
@@ -290,7 +315,6 @@ mod tests {
             .collect()
     }
 
-    /// v1 `test_example`: 1 iteration, Sink::None.
     #[test]
     fn damping_outside_the_unit_interval_is_rejected() {
         let mut g = GraphDataset::new();
@@ -308,25 +332,44 @@ mod tests {
         }
     }
 
+    /// v1 `test_example`'s graph under Sink::None, run to its fixed point.
+    /// The graph is a DAG (4 → {1,2,3}, 2 → {1,3}, 3 → 1; node 1 is a sink
+    /// whose mass leaks), so with t = (1−d)/n = 0.0375 and d = 0.85:
+    ///   p₄ = t                              = 0.0375
+    ///   p₂ = t + d·p₄/3                     = 0.048125
+    ///   p₃ = t + d·(p₂/2 + p₄/3)            = 0.068578125
+    ///   p₁ = t + d·(p₂/2 + p₃ + p₄/3)       = 0.12686953125
     #[test]
-    fn one_iteration_no_sink() {
+    fn no_sink_policy_reaches_the_analytic_fixed_point() {
         let pr = PageRank {
             damping: 0.85,
-            iterations: 1,
             sink: Sink::None,
             ..PageRank::default()
         };
         let result = scores(&pr.fit(&graph()).unwrap());
         let expected = [
-            ("1", 0.427083),
-            ("3", 0.214583),
-            ("2", 0.108333),
+            ("1", 0.12686953125),
+            ("3", 0.068578125),
+            ("2", 0.048125),
             ("4", 0.0375),
         ];
         for ((name, score), (want_name, want)) in result.iter().zip(expected) {
             assert_eq!(name, want_name);
-            assert!((score - want).abs() < 1e-4, "{name}: {score} vs {want}");
+            assert!((score - want).abs() < 1e-12, "{name}: {score} vs {want}");
         }
+    }
+
+    /// A budget too small for the tolerance is an error, not the iterate
+    /// the walk happened to be on.
+    #[test]
+    fn exhausted_budget_is_an_error() {
+        let pr = PageRank {
+            iterations: 3,
+            ..PageRank::default()
+        };
+        let err = pr.fit(&graph()).unwrap_err();
+        assert!(matches!(err, Error::Numeric(_)), "{err}");
+        assert!(err.to_string().contains("did not converge"), "{err}");
     }
 
     /// v1 `test_reverse` and `test_all_links`: same fixed point.
@@ -335,7 +378,6 @@ mod tests {
         for sink in [Sink::Reverse, Sink::All] {
             let pr = PageRank {
                 damping: 0.85,
-                iterations: 10,
                 sink,
                 ..PageRank::default()
             };
@@ -371,6 +413,7 @@ mod tests {
         let pr = PageRank {
             damping: 0.5,
             iterations: 100,
+            tolerance: 1e-12,
             sink: Sink::None,
             teleport: Teleport::Seeds(vec![("1".into(), 1.0)]),
         };
@@ -395,6 +438,7 @@ mod tests {
         let pr = PageRank {
             damping: 0.5,
             iterations: 200,
+            tolerance: 1e-12,
             sink: Sink::Uniform,
             teleport: Teleport::Seeds(vec![("1".into(), 1.0)]),
         };

@@ -3,10 +3,21 @@
 //! indicators, so plain gradient descent fits it — this is the
 //! streaming-friendly, warm-startable estimator (and the offline version of
 //! what Elo tracks online).
+//!
+//! Each period's rows are descended until the largest score change in a
+//! pass drops below `tolerance`; `passes` is the budget for that, and
+//! spending it is an error rather than a return of the half-fitted scores.
+//! Both update orders are deterministic maps (no sampling, fixed row
+//! order), so "the change per pass" is well defined.
+//!
+//! Gotcha: the step is the gradient of the *mean* loss, so it shrinks as
+//! the dataset grows and large problems need many passes or a larger
+//! `alpha`. Periods are fitted one after another from the previous
+//! period's scores.
 
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::impl_simple_score_model;
+use crate::algos::common::{impl_simple_score_model, require_converged};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -16,8 +27,13 @@ use crate::traits::{FitOptions, RankModel as _, Ranker};
 /// Bradley-Terry SGD parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BradleyTerryLR {
-    /// Full passes over each period.
+    /// Budget of full passes over each period. Spending it all without
+    /// meeting `tolerance` is an `Error::Numeric`, never a silent return
+    /// of the last iterate.
     pub passes: usize,
+    /// Stop a period once the largest absolute score change in one pass
+    /// drops below this (scores are log-strengths).
+    pub tolerance: f64,
     /// Learning rate.
     pub alpha: f64,
     /// L2 shrinkage applied after each pass.
@@ -30,7 +46,8 @@ pub struct BradleyTerryLR {
 impl Default for BradleyTerryLR {
     fn default() -> Self {
         Self {
-            passes: 10,
+            passes: 100_000,
+            tolerance: 1e-8,
             alpha: 1.0,
             decay: 1e-5,
             thrifty: false,
@@ -62,7 +79,7 @@ impl Ranker for BradleyTerryLR {
             return Err(Error::EmptyDataset);
         }
         let mut scores = vec![0.0f64; data.n_entities()];
-        self.run(data, &mut scores, opts);
+        self.run(data, &mut scores, opts)?;
         Ok(BtmLrModel {
             params: *self,
             names: data.interner().clone(),
@@ -85,7 +102,7 @@ impl Ranker for BradleyTerryLR {
                 scores[id as usize] = s;
             }
         }
-        self.run(data, &mut scores, opts);
+        self.run(data, &mut scores, opts)?;
         Ok(BtmLrModel {
             params: *self,
             names: data.interner().clone(),
@@ -95,7 +112,10 @@ impl Ranker for BradleyTerryLR {
 }
 
 impl BradleyTerryLR {
-    fn run(&self, data: &PairwiseDataset, scores: &mut [f64], opts: &FitOptions<'_>) {
+    /// Descends each period in turn, in place on `scores`, until a pass
+    /// moves no score by `tolerance` or more; a period that spends the
+    /// whole pass budget first fails the fit.
+    fn run(&self, data: &PairwiseDataset, scores: &mut [f64], opts: &FitOptions<'_>) -> Result<()> {
         let progress = opts.progress;
         let total = (self.passes * data.n_periods()) as u64;
         progress.start("sgd passes", Some(total));
@@ -112,7 +132,12 @@ impl BradleyTerryLR {
                 continue;
             }
 
+            let mut converged = false;
+            let mut before = scores.to_vec();
+
             for _ in 0..self.passes {
+                before.copy_from_slice(scores);
+
                 if self.thrifty {
                     // Immediate sequential updates.
                     for &(w, l, x) in &rows {
@@ -145,9 +170,28 @@ impl BradleyTerryLR {
                 }
                 done += 1;
                 progress.update(done);
+
+                let change = before
+                    .iter()
+                    .zip(scores.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f64, f64::max);
+
+                if change < self.tolerance {
+                    converged = true;
+                    break;
+                }
+            }
+
+            if let Err(spent) =
+                require_converged(converged, "btm-lr", self.passes, "passes", self.tolerance)
+            {
+                progress.finish();
+                return Err(spent);
             }
         }
         progress.finish();
+        Ok(())
     }
 }
 
@@ -182,28 +226,49 @@ mod tests {
         assert_eq!(order, vec!["a", "b", "c"]);
     }
 
+    /// A warm start from a converged fit is already at the fixed point, so
+    /// a budget that is hopeless from cold is enough; from cold the same
+    /// budget is an error rather than a barely-moved estimate.
     #[test]
     fn warm_start_continues_from_previous_scores() {
         let algo = BradleyTerryLR::default();
         let first = algo.fit(&data()).unwrap();
 
-        // Warm-started single pass should already be ordered correctly,
-        // because it begins from the converged scores.
-        let one_pass = BradleyTerryLR {
-            passes: 1,
+        let two_passes = BradleyTerryLR {
+            passes: 2,
             ..Default::default()
         };
-        let warm = one_pass.fit_warm(&data(), &first).unwrap();
-        let order: Vec<&str> = warm.sorted_scores().iter().map(|e| e.0).collect();
-        assert_eq!(order, vec!["a", "b", "c"]);
+        let warm = two_passes.fit_warm(&data(), &first).unwrap();
 
-        let warm_top = warm.sorted_scores()[0].1;
-        let cold = one_pass.fit(&data()).unwrap();
-        let cold_top = cold.sorted_scores()[0].1;
-        assert!(
-            warm_top > cold_top,
-            "warm start retains accumulated strength"
-        );
+        for ((name, a), (_, b)) in first.scores().zip(warm.scores()) {
+            assert!((a - b).abs() < 1e-6, "{name}: {a} vs {b}");
+        }
+
+        let cold = two_passes.fit(&data()).unwrap_err();
+        assert!(matches!(cold, Error::Numeric(_)), "{cold}");
+        assert!(cold.to_string().contains("did not converge"), "{cold}");
+    }
+
+    /// A tighter tolerance only refines the answer: both stops sit on the
+    /// same fixed point, to within the looser tolerance's reach.
+    #[test]
+    fn tolerance_controls_how_far_the_descent_runs() {
+        let fit = |tolerance: f64| {
+            BradleyTerryLR {
+                tolerance,
+                ..Default::default()
+            }
+            .fit(&data())
+            .unwrap()
+        };
+        let (loose, tight) = (fit(1e-4), fit(1e-10));
+        let gap = loose
+            .scores()
+            .zip(tight.scores())
+            .map(|((_, a), (_, b))| (a - b).abs())
+            .fold(0.0f64, f64::max);
+        assert!(gap > 0.0, "the tighter fit ran further");
+        assert!(gap < 0.5, "both are near the same optimum: {gap}");
     }
 
     #[test]

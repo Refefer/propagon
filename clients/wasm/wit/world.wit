@@ -337,6 +337,7 @@ interface graph {
     record page-rank-params {
         damping: option<f64>,
         iterations: option<u32>,
+        tolerance: option<f64>,
         sink: option<sink>,
         teleport: option<teleport>,
     }
@@ -374,6 +375,7 @@ interface graph {
 
     record bi-rank-params {
         iterations: option<u32>,
+        tolerance: option<f64>,
         alpha: option<f64>,
         beta: option<f64>,
         seed: option<u64>,
@@ -517,6 +519,7 @@ interface pairwise {
 
     record bradley-terry-lr-params {
         passes: option<u32>,
+        tolerance: option<f64>,
         alpha: option<f64>,
         decay: option<f64>,
         thrifty: option<bool>,
@@ -834,6 +837,7 @@ interface pairwise {
     /// `estimator`: LSR estimator name.
     record lsr-params {
         steps: option<u32>,
+        tolerance: option<f64>,
         estimator: option<string>,
         seed: option<u64>,
     }
