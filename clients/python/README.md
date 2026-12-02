@@ -120,7 +120,7 @@ bandit = propagon.Bandit(policy=propagon.BanditPolicy.ucb1(exploration=2.0), see
 ```
 
 Data-carrying enum classes: `GameOutcome`, `BanditPolicy`, `DuelingPolicy`,
-`Granularity`, `SourceBudget`, `KemenyPasses`, `Winsorize`, `Teleport`,
+`Granularity`, `SourceBudget`, `KemenyPasses`, `RumPopulation`, `Winsorize`, `Teleport`,
 `PairwiseTests`. A few models carry extra accessors: `Glicko2Model.players()`
 (rating/RD/volatility) and `WengLinModel.ratings()` (mean/uncertainty).
 

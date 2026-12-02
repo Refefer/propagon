@@ -17,7 +17,7 @@ use propagon::algos::{
 };
 
 use crate::datasets::PairwiseDataset;
-use crate::enums::{DuelingPolicy, KemenyPasses, unit_enum};
+use crate::enums::{DuelingPolicy, KemenyPasses, RumPopulation, unit_enum};
 
 // --- scalar-param batch algorithms ---
 
@@ -238,14 +238,18 @@ custom_batch!(
 
 model_class!(EsRumModel, "EsRumModel", propagon::algos::EsRumModel);
 custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
-    /// Configure ES-RUM. `mode` is "learned-sigma" or "fixed-sigma".
+    /// Configure ES-RUM. `mode` is "learned-sigma" or "fixed-sigma";
+    /// `population` is a `RumPopulation` (auto or fixed).
     #[new]
-    #[pyo3(signature = (*, mode=None, passes=None, alpha=None, gamma=None, sigma_shrinkage=None, virtual_games=None, min_obs=None, prior=None, seed=None))]
+    #[pyo3(signature = (*, mode=None, passes=None, alpha=None, individual_candidates=None, individual_blend=None, population=None, gamma=None, sigma_shrinkage=None, virtual_games=None, min_obs=None, prior=None, seed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         mode: Option<String>,
         passes: Option<usize>,
         alpha: Option<f64>,
+        individual_candidates: Option<usize>,
+        individual_blend: Option<usize>,
+        population: Option<PyRef<'_, RumPopulation>>,
         gamma: Option<f64>,
         sigma_shrinkage: Option<f64>,
         virtual_games: Option<f64>,
@@ -265,6 +269,15 @@ custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
         }
         if let Some(v) = gamma {
             p.gamma = v;
+        }
+        if let Some(v) = individual_candidates {
+            p.individual_candidates = v;
+        }
+        if let Some(v) = individual_blend {
+            p.individual_blend = v;
+        }
+        if let Some(v) = population {
+            p.population = v.inner;
         }
         if let Some(v) = sigma_shrinkage {
             p.sigma_shrinkage = v;

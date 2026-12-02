@@ -2072,6 +2072,8 @@ Each entity gets two numbers: μ (mean utility, higher = stronger) and σ (stand
 
 Two settings guard against overfitting thin data, and both matter less the more games an entity has. `--virtual-games` (default 1) gives every entity that many wins and losses against an average opponent, which keeps an undefeated or winless entity's μ finite. `--sigma-shrinkage` (default 3) pulls each σ toward the common spread, so an entity is only called erratic when its record supports it; raise it toward the `--fixed-sigma` model, or set it to 0 to leave σ free.
 
+The size of the search is adjustable too. Each pass, every entity tries `--individual-candidates` perturbations of its own (μ, σ) (default 20) and blends the best `--individual-blend` (default 3). When that stalls, a population step scores whole-policy perturbations: by default max(100, n^0.7) of them for n entities, blending the best tenth; `--population-candidates` and `--population-blend` (given together) fix those counts. Runtime grows roughly in proportion to the candidate counts.
+
 ### Random Walker
 
 **Real-world scenario**

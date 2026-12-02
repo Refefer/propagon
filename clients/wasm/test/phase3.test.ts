@@ -62,6 +62,18 @@ describe("phase-3 pairwise coverage", () => {
     ["lsr", (d) => pairwise.fitLsr({}, d)],
     ["blade-chest", (d) => pairwise.fitBladeChest({}, d)],
     ["es-rum", (d) => pairwise.fitEsRum({}, d)],
+    [
+      "es-rum with fixed search sizes",
+      (d) =>
+        pairwise.fitEsRum(
+          {
+            individualCandidates: 4,
+            individualBlend: 1,
+            population: { tag: "fixed", val: { candidates: 6, blend: 2 } },
+          },
+          d,
+        ),
+    ],
   ];
 
   for (const [name, fit] of fits) {

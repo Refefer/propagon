@@ -37,6 +37,8 @@ def test_data_carrying_enums_construct():
     propagon.SourceBudget.sample(10, 1)
     propagon.KemenyPasses.auto()
     propagon.KemenyPasses.fixed(5)
+    propagon.RumPopulation.auto()
+    propagon.RumPopulation.fixed(8, 2)
     propagon.Winsorize.off()
     propagon.Winsorize.percentile(0.05)
     propagon.PairwiseTests.off()

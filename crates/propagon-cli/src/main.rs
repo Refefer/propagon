@@ -50,8 +50,8 @@ use propagon::algos::{
     HomeAdvantage, ILsr, KCore, Katz, Keener, Kemeny, KemenyAlgo, KemenyPasses, LeaderRank, LinUcb,
     LinUcbModel, Lmsr, Lsr, MElo, Mallows, Massey, Mc4, McValue, Missing, MovElo, NashAveraging,
     OddsDevig, OffenseDefense, OpinionPool, PageRank, PairwiseTests, PlackettLuce, PoolKind,
-    RandomWalker, RankCentrality, ResampleScheme, RumMode, SerialRank, Sink, SlidingWindowUcb,
-    SourceBudget, SwUcbModel, TdValue, TeamAggregate, TeamBradleyTerry, Teleport,
+    RandomWalker, RankCentrality, ResampleScheme, RumMode, RumPopulation, SerialRank, Sink,
+    SlidingWindowUcb, SourceBudget, SwUcbModel, TdValue, TeamAggregate, TeamBradleyTerry, Teleport,
     ThurstoneMosteller, TieModel, ValueCompare, Visit, WengLin, WengLinVariant, Whr, WinRate,
     Winsorize, brier_score, calibration_table, closing_line_value, extract_components,
     fractional_kelly, log_loss,
@@ -443,6 +443,31 @@ fn tournament_cmd() -> Command {
                     "Initial perturbation scale",
                     EsRum::default().alpha,
                 ))
+                .arg(opt_def::<usize>(
+                    "individual-candidates",
+                    "Perturbations each entity tries per pass",
+                    EsRum::default().individual_candidates,
+                ))
+                .arg(opt_def::<usize>(
+                    "individual-blend",
+                    "How many of an entity's best perturbations are blended",
+                    EsRum::default().individual_blend,
+                ))
+                .arg(
+                    opt::<usize>(
+                        "population-candidates",
+                        "Whole-policy perturbations per pass [default: max(100, n^0.7)]",
+                    )
+                    .requires("population-blend"),
+                )
+                .arg(
+                    opt::<usize>(
+                        "population-blend",
+                        "How many of the best whole-policy perturbations are blended \
+                         [default: a tenth of the candidates, at least 3]",
+                    )
+                    .requires("population-candidates"),
+                )
                 .arg(opt_def::<f64>(
                     "gamma",
                     "Penalty on the size of each entity's (mu, sigma)",
@@ -2005,12 +2030,22 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
             let mut es = EsRum::default();
             set(sm, "passes", &mut es.passes);
             set(sm, "alpha", &mut es.alpha);
+            set(sm, "individual-candidates", &mut es.individual_candidates);
+            set(sm, "individual-blend", &mut es.individual_blend);
             set(sm, "gamma", &mut es.gamma);
             set(sm, "sigma-shrinkage", &mut es.sigma_shrinkage);
             set(sm, "virtual-games", &mut es.virtual_games);
             set(sm, "min-obs", &mut es.min_obs);
             set(sm, "prior", &mut es.prior);
             set(sm, "seed", &mut es.seed);
+
+            // clap enforces that the two population flags come together.
+            if let (Some(&candidates), Some(&blend)) = (
+                sm.get_one::<usize>("population-candidates"),
+                sm.get_one::<usize>("population-blend"),
+            ) {
+                es.population = RumPopulation::Fixed { candidates, blend };
+            }
 
             if sm.get_flag("fixed-sigma") {
                 es.mode = RumMode::FixedSigma;

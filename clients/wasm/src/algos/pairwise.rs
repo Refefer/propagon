@@ -18,7 +18,7 @@ use propagon::algos::{
 
 use crate::Component;
 use crate::datasets::PairwiseData;
-use crate::enums::{dueling_policy, kemeny_passes, unit_enum};
+use crate::enums::{dueling_policy, kemeny_passes, rum_population, unit_enum};
 use crate::wit::datasets::PairwiseDatasetBorrow;
 use crate::wit::pairwise::*;
 use crate::wit::types::Error;
@@ -243,12 +243,17 @@ fn es_rum_build(p: EsRumParams) -> Result<EsRum, Error> {
         },
         usize {
             passes,
+            individual_candidates,
+            individual_blend,
             min_obs,
             prior
         }
     );
     if let Some(s) = p.mode {
         a.mode = unit_enum(&s, "mode")?;
+    }
+    if let Some(population) = p.population {
+        a.population = rum_population(population);
     }
     Ok(a)
 }
