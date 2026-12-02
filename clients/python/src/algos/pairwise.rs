@@ -238,12 +238,12 @@ custom_batch!(
 
 model_class!(EsRumModel, "EsRumModel", propagon::algos::EsRumModel);
 custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
-    /// Configure ES-RUM. `distribution` is "gaussian" or "fixed-normal".
+    /// Configure ES-RUM. `mode` is "learned-sigma" or "fixed-sigma".
     #[new]
-    #[pyo3(signature = (*, distribution=None, passes=None, alpha=None, gamma=None, sigma_shrinkage=None, virtual_games=None, min_obs=None, prior=None, seed=None))]
+    #[pyo3(signature = (*, mode=None, passes=None, alpha=None, gamma=None, sigma_shrinkage=None, virtual_games=None, min_obs=None, prior=None, seed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        distribution: Option<String>,
+        mode: Option<String>,
         passes: Option<usize>,
         alpha: Option<f64>,
         gamma: Option<f64>,
@@ -254,8 +254,8 @@ custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
         seed: Option<u64>,
     ) -> PyResult<Self> {
         let mut p = RustEsRum::default();
-        if let Some(s) = distribution {
-            p.distribution = unit_enum(&s, "distribution", "gaussian, fixed-normal")?;
+        if let Some(s) = mode {
+            p.mode = unit_enum(&s, "mode", "learned-sigma, fixed-sigma")?;
         }
         if let Some(v) = passes {
             p.passes = v;

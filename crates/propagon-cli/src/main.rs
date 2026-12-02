@@ -50,8 +50,8 @@ use propagon::algos::{
     HomeAdvantage, ILsr, KCore, Katz, Keener, Kemeny, KemenyAlgo, KemenyPasses, LeaderRank, LinUcb,
     LinUcbModel, Lmsr, Lsr, MElo, Mallows, Massey, Mc4, McValue, Missing, MovElo, NashAveraging,
     OddsDevig, OffenseDefense, OpinionPool, PageRank, PairwiseTests, PlackettLuce, PoolKind,
-    RandomWalker, RankCentrality, ResampleScheme, RumDistribution, SerialRank, Sink,
-    SlidingWindowUcb, SourceBudget, SwUcbModel, TdValue, TeamAggregate, TeamBradleyTerry, Teleport,
+    RandomWalker, RankCentrality, ResampleScheme, RumMode, SerialRank, Sink, SlidingWindowUcb,
+    SourceBudget, SwUcbModel, TdValue, TeamAggregate, TeamBradleyTerry, Teleport,
     ThurstoneMosteller, TieModel, ValueCompare, Visit, WengLin, WengLinVariant, Whr, WinRate,
     Winsorize, brier_score, calibration_table, closing_line_value, extract_components,
     fractional_kelly, log_loss,
@@ -435,7 +435,7 @@ fn tournament_cmd() -> Command {
                 .about("Gaussian random-utility model, fit by likelihood via evolution strategies")
                 .arg(opt_def::<usize>(
                     "passes",
-                    "ES passes per stage (a learned-variance fit runs two stages)",
+                    "ES passes per stage (a learned-sigma fit runs two stages)",
                     EsRum::default().passes,
                 ))
                 .arg(opt_def::<f64>(
@@ -468,7 +468,10 @@ fn tournament_cmd() -> Command {
                     "Pseudo-count smoothing",
                     EsRum::default().prior,
                 ))
-                .arg(flag("fixed", "Pin all variances to 1 (Thurstone-style)"))
+                .arg(flag(
+                    "fixed-sigma",
+                    "Pin every sigma to 1 instead of learning one per entity",
+                ))
                 .arg(opt_def::<u64>("seed", "Random seed", EsRum::default().seed)),
         ))))
         .subcommand(with_bootstrap(with_ties(with_path(
@@ -2009,8 +2012,8 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
             set(sm, "prior", &mut es.prior);
             set(sm, "seed", &mut es.seed);
 
-            if sm.get_flag("fixed") {
-                es.distribution = RumDistribution::FixedNormal;
+            if sm.get_flag("fixed-sigma") {
+                es.mode = RumMode::FixedSigma;
             }
 
             let data = ctx.pairwise()?;

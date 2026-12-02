@@ -775,9 +775,10 @@ interface pairwise {
     fit-warm-blade-chest: func(params: blade-chest-params, data: borrow<pairwise-dataset>, init: borrow<blade-chest-model>) -> result<blade-chest-model, error>;
     load-blade-chest: func(state: string) -> result<blade-chest-model, error>;
 
-    /// `distribution`: RUM noise distribution name.
+    /// `mode`: "learned-sigma" (a σ per entity) or "fixed-sigma" (every σ
+    /// pinned to 1).
     record es-rum-params {
-        distribution: option<string>,
+        mode: option<string>,
         passes: option<u32>,
         alpha: option<f64>,
         gamma: option<f64>,

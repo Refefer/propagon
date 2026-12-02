@@ -247,8 +247,8 @@ fn es_rum_build(p: EsRumParams) -> Result<EsRum, Error> {
             prior
         }
     );
-    if let Some(s) = p.distribution {
-        a.distribution = unit_enum(&s, "distribution")?;
+    if let Some(s) = p.mode {
+        a.mode = unit_enum(&s, "mode")?;
     }
     Ok(a)
 }
