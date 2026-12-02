@@ -11,7 +11,7 @@
 #   tier T (numeric tolerance + identical ranking): rate, glicko2, btm-mm,
 #          btm-lr, page-rank, kemeny (insertion)
 #   tier S (rank correlation only; RNG streams differ between v1/v2):
-#          es-rum, lsr, birank
+#          lsr, birank
 set -euo pipefail
 
 V1_BIN="${1:?usage: capture_golden.sh <v1-binary>}"
@@ -30,7 +30,6 @@ run glicko2.out     glicko2
 run glicko2-mu.out  glicko2 --use-mu
 run btm-mm.out      btm-mm
 run btm-lr.out      btm-lr
-run es-rum.out      es-rum --passes 100
 run kemeny.out      kemeny --passes 5
 run page-rank.out   page-rank
 run birank.out      birank

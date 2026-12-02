@@ -3,12 +3,21 @@
 //!
 //! Each entity gets a `(μ, σ)` pair — a Gaussian utility distribution — so an
 //! entity can be "good but erratic". Fitting is gradient-free: populations of
-//! perturbed parameter sets are scored against observed win rates and blended
-//! back (a faithful port of v1's two-level ES: per-entity fine tuning plus
-//! population-level steps).
+//! perturbed parameter sets are scored by the binomial log-likelihood of the
+//! observed pairwise records and blended back (v1's two-level ES: per-entity
+//! fine tuning plus population-level steps).
+//!
+//! Assumes weights are win counts: a row `(a, b, x)` is `x` wins of `a` over
+//! `b`. A matchup's spread is `σ_i + σ_j` (v1's link), not the
+//! `sqrt(σ_i² + σ_j²)` of independent Gaussians.
 //!
 //! Identifiability caveat (v1-documented): the model is identified only up to
 //! location/scale; outputs are normalized and meaningful **relatively**.
+//!
+//! Gotchas: the search is stochastic and runs exactly `passes` passes — there
+//! is no fixed point to stop on, and the pass count also sets how fast the
+//! perturbation scale cools. An undefeated or winless entity has no finite
+//! likelihood optimum; only the `gamma` penalty keeps its μ bounded.
 
 use std::collections::HashMap;
 
@@ -54,7 +63,8 @@ pub struct EsRum {
     pub passes: usize,
     /// Initial perturbation scale (decays on stagnation).
     pub alpha: f64,
-    /// L2 regularization on (μ, σ).
+    /// Penalty weight on each entity's `sqrt(μ² + σ²)`, added to its
+    /// negative log-likelihood.
     pub gamma: f64,
     /// Entities with fewer comparisons than this are dropped from output.
     pub min_obs: usize,
@@ -76,6 +86,40 @@ impl Default for EsRum {
             seed: 2019,
         }
     }
+}
+
+/// Predicted win rates are kept this far from 0 and 1 so that an upset
+/// against a near-deterministic prediction costs a large but finite
+/// log-likelihood (the initial policy starts with σ ≈ 0).
+const RATE_FLOOR: f64 = 1e-12;
+
+/// Which of a pass's two perturbation phases a random stream feeds.
+#[derive(Clone, Copy)]
+enum Phase {
+    Individual,
+    Group,
+}
+
+/// Derives an independent RNG seed for one `(phase, pass, slot)` so that no
+/// two perturbation draws in a fit share a stream.
+///
+/// Folds the three coordinates into the base seed through the SplitMix64
+/// finalizer; adding them to the seed directly would hand neighbouring
+/// entities and consecutive passes the same draws.
+fn stream_seed(base: u64, phase: Phase, pass: usize, slot: usize) -> u64 {
+    let tag = match phase {
+        Phase::Individual => 1,
+        Phase::Group => 2,
+    };
+
+    [tag, pass as u64, slot as u64]
+        .into_iter()
+        .fold(base, |h, part| {
+            let mut z = h.wrapping_add(0x9E37_79B9_7F4A_7C15).wrapping_add(part);
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        })
 }
 
 /// Aggregated comparison graph: `comps[i]` lists `(opponent, wins_of_i, games)`
@@ -132,30 +176,31 @@ impl EsRum {
         policy
     }
 
-    /// Fitness of one entity's `(μ, σ)` against its comparison record:
-    /// weighted absolute gap between predicted and observed win rates, plus
-    /// L2 regularization (v1 `score`).
+    /// Fitness of one entity's `(μ, σ)` against its comparison record
+    /// (lower is better): the negative binomial log-likelihood of its wins
+    /// and losses against each opponent, plus the `gamma` penalty on the
+    /// size of `(μ, σ)`.
+    ///
+    /// A proper scoring rule, unlike the absolute win-rate gap it replaces:
+    /// that one is minimized by predicting 0 or 1 for any pair with only a
+    /// game or two, which made sparse fits wildly overconfident.
     fn score(&self, dist: &[f64; 2], comps: &[(usize, (f64, f64))], all: &[[f64; 2]]) -> f64 {
-        let mut s_mu = dist[0];
+        let s_mu = dist[0];
         let mut s_sigma = dist[1];
         self.distribution.bound(&mut s_sigma);
-        let _ = &mut s_mu;
 
-        let fit = comps
+        let nll = comps
             .iter()
             .map(|(o_idx, (wins, n))| {
-                let [mut e_mu, mut e_sigma] = all[*o_idx];
+                let [e_mu, mut e_sigma] = all[*o_idx];
                 self.distribution.bound(&mut e_sigma);
-                let _ = &mut e_mu;
-                // P(this beats opponent) = CDF of N(e_mu - s_mu, s_sigma + e_sigma) at 0.
-                let sd = s_sigma + e_sigma;
-                let rate = mathx::norm_cdf((0.0 - (e_mu - s_mu)) / sd);
-                *n * (rate - *wins / *n).abs()
+                let rate = mathx::norm_cdf((s_mu - e_mu) / (s_sigma + e_sigma))
+                    .clamp(RATE_FLOOR, 1.0 - RATE_FLOOR);
+                -(*wins * rate.ln() + (*n - *wins) * (1.0 - rate).ln())
             })
-            .sum::<f64>()
-            / comps.len().max(1) as f64;
+            .sum::<f64>();
 
-        fit + self.gamma * (s_mu * s_mu + s_sigma * s_sigma).sqrt()
+        nll + self.gamma * (s_mu * s_mu + s_sigma * s_sigma).sqrt()
     }
 
     fn score_all(&self, policy: &[[f64; 2]], graph: &CompGraph) -> f64 {
@@ -179,12 +224,11 @@ impl EsRum {
         let weights = decay_weights(3);
         parallel::par_for_each_mut(out, |c_idx, candidate| {
             let comps = &graph[c_idx];
-            let seed = self.seed.wrapping_add((c_idx + it + 1) as u64);
+            let seed = stream_seed(self.seed, Phase::Individual, it, c_idx);
+            let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
 
             let mut grads: Vec<(f64, [f64; 2])> = (0..20)
-                .map(|g_idx| {
-                    let mut rng =
-                        Xoshiro256PlusPlus::seed_from_u64(seed.wrapping_add(g_idx as u64));
+                .map(|_| {
                     let g = [
                         candidate[0] + normal.sample(&mut rng),
                         candidate[1] + normal.sample(&mut rng),
@@ -273,7 +317,7 @@ impl Ranker for EsRum {
                     let frozen = &policy;
                     let mut gradients: Vec<(f64, Vec<[f64; 2]>)> =
                         parallel::par_map_indexed(n_gradients, |idx| {
-                            let seed = self.seed.wrapping_add((idx + it * n_gradients) as u64);
+                            let seed = stream_seed(self.seed, Phase::Group, it, idx);
                             let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
                             let grad: Vec<[f64; 2]> = frozen
                                 .iter()
@@ -501,6 +545,71 @@ mod tests {
         let mut buf2 = Vec::new();
         m2.save_jsonl(&mut buf2).unwrap();
         assert_eq!(buf, buf2);
+    }
+
+    /// The fitness is the negative log-likelihood, not a win-rate gap: an
+    /// even matchup split 1–1 costs `2·ln 2`, plus the `gamma` penalty on
+    /// `sqrt(μ² + σ²) = 1` for (μ, σ) = (0, 1).
+    #[test]
+    fn score_is_the_penalized_negative_log_likelihood() {
+        let algo = EsRum {
+            gamma: 0.5,
+            ..Default::default()
+        };
+        let policy = [[0.0, 1.0], [0.0, 1.0]];
+        let got = algo.score(&policy[0], &[(1, (1.0, 2.0))], &policy);
+        assert!((got - (2.0 * 2f64.ln() + 0.5)).abs() < 1e-12, "{got}");
+    }
+
+    /// A lone upset against a certain prediction is a large finite cost, so
+    /// the search can still compare candidates from the σ ≈ 0 start.
+    #[test]
+    fn certain_predictions_cost_a_finite_amount() {
+        let algo = EsRum::default();
+        let policy = [[-50.0, 1e-5], [50.0, 1e-5]];
+        let got = algo.score(&policy[0], &[(1, (1.0, 1.0))], &policy);
+        assert!(got.is_finite() && got > 20.0, "{got}");
+    }
+
+    /// With variances pinned, the model is Thurstone-Mosteller on a doubled
+    /// scale (a matchup's spread is σ_i + σ_j = 2), so the search has to
+    /// land on that model's maximum-likelihood gaps.
+    #[test]
+    fn fixed_normal_finds_the_thurstone_mle() {
+        use crate::algos::thurstone::ThurstoneMosteller;
+
+        let d = data();
+        let es = EsRum {
+            distribution: RumDistribution::FixedNormal,
+            passes: 300,
+            gamma: 0.0,
+            ..Default::default()
+        }
+        .fit(&d)
+        .unwrap();
+        let tm = ThurstoneMosteller::default().fit(&d).unwrap();
+
+        let es: HashMap<&str, f64> = es.scores().collect();
+        let tm: HashMap<&str, f64> = tm.scores().collect();
+        for (hi, lo) in [("a", "b"), ("b", "c")] {
+            let got = (es[hi] - es[lo]) / 2.0;
+            let want = tm[hi] - tm[lo];
+            assert!((got - want).abs() < 0.02, "{hi}-{lo}: {got} vs {want}");
+        }
+    }
+
+    /// Every perturbation stream in a fit is distinct: neighbouring
+    /// entities, consecutive passes and the two phases never share a seed.
+    #[test]
+    fn perturbation_streams_do_not_collide() {
+        let mut seen = std::collections::HashSet::new();
+        for phase in [Phase::Individual, Phase::Group] {
+            for pass in 0..50 {
+                for slot in 0..50 {
+                    assert!(seen.insert(stream_seed(2019, phase, pass, slot)));
+                }
+            }
+        }
     }
 
     /// Fractional weights (half-win ties) must reach the comparison record;

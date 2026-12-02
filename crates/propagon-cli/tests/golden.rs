@@ -6,9 +6,13 @@
 //! - **T (tolerance)**: numeric agreement per entity — rate, glicko2,
 //!   btm-mm, kemeny (insertion), lsr (power, degree-corrected —
 //!   see `lsr_matches_degree_corrected_golden`), page-rank.
-//! - **S (sanity)**: rank correlation ≥ 0.95 — es-rum, birank (their RNG
-//!   streams legitimately differ from v1's retired `random`/xorshift crates)
-//!   and btm-lr (v1 stopped after 10 passes; v2 descends to a tolerance).
+//! - **S (sanity)**: rank correlation ≥ 0.95 — birank (its RNG stream
+//!   legitimately differs from v1's retired `random`/xorshift crates) and
+//!   btm-lr (v1 stopped after 10 passes; v2 descends to a tolerance).
+//!
+//! ES-RUM is not held to v1: v2 fits it by likelihood, where v1 minimized
+//! an absolute win-rate gap. Its fixed-variance mode is checked against the
+//! Bradley-Terry capture instead.
 //!
 //! Note on `rate-090.out`: v1 declared `--confidence-interval 0.9` but its
 //! handler matched `"0.90"`, so the capture silently produced **P50** values.
@@ -236,17 +240,22 @@ fn page_rank_matches_golden() -> TestResult {
     assert_tier_t(&["graph", "page-rank", "--matches"], "page-rank.out", 1e-5)
 }
 
+/// v1's ES-RUM minimized an absolute win-rate gap; v2 maximizes the
+/// likelihood, so v1's capture is no longer the reference. With variances
+/// pinned the model is a probit Bradley-Terry, whose order on this data is
+/// the Bradley-Terry order.
 #[test]
-fn es_rum_rank_correlates_with_golden() -> TestResult {
+fn es_rum_fixed_variance_orders_like_bradley_terry() -> TestResult {
     let got = parse(&run(&[
         "tournament",
         "random-utility-model",
+        "--fixed",
         "--passes",
         "100",
     ])?)?;
-    let want = golden("es-rum.out")?;
+    let want = golden("btm-mm.out")?;
     let rho = spearman(&got, &want);
-    assert!(rho >= 0.95, "es-rum spearman {rho}");
+    assert!(rho >= 0.99, "es-rum spearman {rho}");
     Ok(())
 }
 
