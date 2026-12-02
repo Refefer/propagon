@@ -3054,6 +3054,7 @@ Two groups are deliberately different. Sampling and search methods have no fixed
 - Footrule aggregation scales partial ballots over the full consensus length.
 - Crowd Bradley-Terry learns under symmetric reliability priors and runs to convergence; its default budget is 10,000 EM rounds.
 - Bootstrap intervals for Bradley-Terry MM and Plackett-Luce pool only scores on the fitted scale.
+- The Random Utility Model is fit by likelihood instead of by the absolute gap between predicted and observed win rates, which made sparse fits overconfident. Its random perturbations are also drawn independently per entity and pass, so the same seed gives different numbers than before.
 
 **Changed defaults**
 
