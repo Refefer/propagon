@@ -257,22 +257,35 @@ fn lsr_power_method_matches_v1_golden() -> TestResult {
     Ok(())
 }
 
+/// Gradient descent and MM fit the same Bradley-Terry likelihood, so the
+/// descended log-strengths must match the log of the MM strengths once both
+/// are centered (the SGD's tiny L2 shrinkage accounts for the slack).
+///
+/// v1's `btm-lr.out` cannot serve as the reference here: v1 stopped after
+/// 10 passes, about a sixth of the way to this optimum. The CLI golden
+/// test holds the ranking to it instead.
 #[test]
-fn btm_lr_matches_v1_golden() -> TestResult {
-    let model = propagon::algos::BradleyTerryLR::default().fit(&baseball()?)?;
-    let want = golden("btm-lr.out")?;
+fn btm_lr_converges_to_the_bradley_terry_mle() -> TestResult {
+    let data = baseball()?;
+    let sgd = propagon::algos::BradleyTerryLR::default().fit(&data)?;
+    let mm = BradleyTerryMM::default().fit(&data)?;
 
-    // v1 accumulated in f32 with nondeterministic-order parallel reductions;
-    // compare values loosely and the induced ranking exactly.
-    let mut v2: Vec<(&str, f64)> = model.sorted_scores();
-    let mut v1: Vec<(String, f64)> = want.iter().map(|(k, v)| (k.clone(), v[0])).collect();
-    v1.sort_by(|a, b| b.1.total_cmp(&a.1));
-    v2.sort_by(|a, b| b.1.total_cmp(&a.1));
-    assert_eq!(v1.len(), v2.len());
+    let centered = |scores: Vec<(&str, f64)>| -> HashMap<String, f64> {
+        let mean = scores.iter().map(|e| e.1).sum::<f64>() / scores.len() as f64;
+        scores
+            .into_iter()
+            .map(|(n, s)| (n.to_string(), s - mean))
+            .collect()
+    };
+    let descended = centered(sgd.scores().collect());
+    let maximized = centered(mm.scores().map(|(n, pi)| (n, pi.ln())).collect());
+    assert_eq!(descended.len(), maximized.len());
 
-    for ((n1, s1), (n2, s2)) in v1.iter().zip(&v2) {
-        assert_eq!(n1, n2, "ranking order diverged");
-        assert!((s1 - s2).abs() < 1e-3, "{n1}: v2 {s2} vs v1 {s1}");
+    for (name, s) in &descended {
+        let want = maximized
+            .get(name)
+            .ok_or_else(|| format!("mm has no strength for {name}"))?;
+        assert!((s - want).abs() < 5e-3, "{name}: sgd {s} vs mm {want}");
     }
 
     Ok(())

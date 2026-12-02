@@ -16,7 +16,7 @@ use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
-use crate::algos::common::{impl_simple_score_model, require_positive_weights};
+use crate::algos::common::{impl_simple_score_model, require_converged, require_positive_weights};
 use crate::dataset::PairwiseDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -37,13 +37,13 @@ pub enum Estimator {
 }
 
 impl Estimator {
-    /// The canonical step budget per estimator: 20 power passes, or 1000
-    /// walk steps per node. The single source of truth for "auto" step
-    /// selection (the CLI defers here). The power budget is twice v1's 10:
-    /// each pass is a lazy half-step, so 20 of them mix about as far.
+    /// The canonical step count per estimator: a budget of 10,000 power
+    /// passes (the fit stops as soon as it meets the tolerance), or
+    /// exactly 1000 walk steps per node. The single source of truth for
+    /// "auto" step selection (the CLI defers here).
     pub fn default_steps(self) -> usize {
         match self {
-            Estimator::PowerMethod => 20,
+            Estimator::PowerMethod => 10_000,
             Estimator::MonteCarlo => 1000,
         }
     }
@@ -52,9 +52,14 @@ impl Estimator {
 /// LSR parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lsr {
-    /// Power-method passes, or random-walk steps per node for Monte Carlo
-    /// (defaults: 20 and 1000 respectively).
+    /// Power method: the pass budget — spending it all without meeting
+    /// `tolerance` is an `Error::Numeric`. Monte Carlo: the exact number
+    /// of random-walk steps per node. Defaults: 10,000 and 1000.
     pub steps: usize,
+    /// Power method only: stop once the L1 change of the stationary
+    /// estimate in one pass drops below this. Monte Carlo walks are
+    /// samples with no fixed point to settle on, so they ignore it.
+    pub tolerance: f64,
     /// Which stationary-distribution estimator to run.
     pub estimator: Estimator,
     /// Seed for the Monte Carlo walks.
@@ -65,6 +70,7 @@ impl Default for Lsr {
     fn default() -> Self {
         Self {
             steps: Estimator::PowerMethod.default_steps(),
+            tolerance: 1e-10,
             estimator: Estimator::PowerMethod,
             seed: 2020,
         }
@@ -86,11 +92,13 @@ impl Lsr {
         chain: &Chain,
         init: Option<Vec<f64>>,
         progress: &dyn crate::Progress,
-    ) -> (f64, Vec<f64>) {
+    ) -> Result<(f64, Vec<f64>)> {
         let n = chain.incoming.len();
         let mut pi = init.unwrap_or_else(|| vec![1.0 / n as f64; n]);
+        let mut converged = false;
 
         progress.start("power iterations", Some(self.steps as u64));
+
         for pass in 0..self.steps {
             // π' = π(M + I)/2, one independent accumulation per target node.
             // The lazy half-step keeps M's stationary distribution but makes
@@ -110,16 +118,24 @@ impl Lsr {
             for v in &mut next {
                 *v = (*v + EPS) / denom;
             }
+            let change: f64 = pi.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
             pi = next;
             progress.update(pass as u64 + 1);
+
             if pass % 5 == 0 {
                 progress.message(&format!("residual {:0.3e}", chain.residual(&pi)));
             }
+
+            if change < self.tolerance {
+                converged = true;
+                break;
+            }
         }
         progress.finish();
+        require_converged(converged, "lsr", self.steps, "power passes", self.tolerance)?;
 
         let err = chain.residual(&pi);
-        (err, chain.finalize(pi))
+        Ok((err, chain.finalize(pi)))
     }
 
     fn monte_carlo(&self, chain: &Chain, progress: &dyn crate::Progress) -> (f64, Vec<f64>) {
@@ -174,8 +190,8 @@ impl Ranker for Lsr {
         let chain = Chain::build(data);
         let (err, scores) = parallel::run_scoped(opts, || match self.estimator {
             Estimator::PowerMethod => self.power_method(&chain, None, opts.progress),
-            Estimator::MonteCarlo => self.monte_carlo(&chain, opts.progress),
-        });
+            Estimator::MonteCarlo => Ok(self.monte_carlo(&chain, opts.progress)),
+        })?;
         log::debug!("lsr residual: {err:0.3e}");
         Ok(LsrModel {
             params: *self,
@@ -211,7 +227,7 @@ impl Ranker for Lsr {
                 let total: f64 = pi.iter().sum();
                 pi.iter_mut().for_each(|v| *v /= total);
 
-                parallel::run_scoped(opts, || self.power_method(&chain, Some(pi), opts.progress))
+                parallel::run_scoped(opts, || self.power_method(&chain, Some(pi), opts.progress))?
             }
             // One walk starts from every node whatever the prior fit said,
             // so there is nothing for `init` to seed: the configured
@@ -392,11 +408,8 @@ mod tests {
             d.push(w, l, x);
         }
         let chain = Chain::build(&d);
-        let lsr = Lsr {
-            steps: 50,
-            ..Default::default()
-        };
-        let (err, _) = lsr.power_method(&chain, None, &crate::NoProgress);
+        let lsr = Lsr::default();
+        let (err, _) = lsr.power_method(&chain, None, &crate::NoProgress).unwrap();
         assert!(err < 1e-3, "residual {err}");
     }
 
@@ -413,15 +426,11 @@ mod tests {
         d.push("worst", "best", 1.0);
 
         for estimator in [Estimator::PowerMethod, Estimator::MonteCarlo] {
-            let steps = if estimator == Estimator::PowerMethod {
-                50
-            } else {
-                5000
-            };
             let m = Lsr {
                 estimator,
-                steps,
+                steps: estimator.default_steps().max(5000),
                 seed: 7,
+                ..Default::default()
             }
             .fit(&d)
             .unwrap();

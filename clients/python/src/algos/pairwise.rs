@@ -44,6 +44,7 @@ model_class!(
 );
 scalar_batch!(BradleyTerryLR, "BradleyTerryLR", RustBradleyTerryLR, BtmLrModel, PairwiseDataset, {
     passes: usize,
+    tolerance: f64,
     alpha: f64,
     decay: f64,
     thrifty: bool,
@@ -347,10 +348,16 @@ custom_batch!(
 model_class!(LsrModel, "LsrModel", propagon::algos::LsrModel);
 custom_batch!(Lsr, "Lsr", RustLsr, LsrModel, PairwiseDataset, {
     /// Configure Luce Spectral Ranking. `estimator` is "power-method" or
-    /// "monte-carlo".
+    /// "monte-carlo"; `tolerance` stops the power method and is ignored by
+    /// the walks.
     #[new]
-    #[pyo3(signature = (*, steps=None, estimator=None, seed=None))]
-    fn new(steps: Option<usize>, estimator: Option<String>, seed: Option<u64>) -> PyResult<Self> {
+    #[pyo3(signature = (*, steps=None, tolerance=None, estimator=None, seed=None))]
+    fn new(
+        steps: Option<usize>,
+        tolerance: Option<f64>,
+        estimator: Option<String>,
+        seed: Option<u64>,
+    ) -> PyResult<Self> {
         let mut p = RustLsr::default();
         if let Some(s) = estimator {
             p.estimator = unit_enum(&s, "estimator", "power-method, monte-carlo")?;
@@ -358,6 +365,9 @@ custom_batch!(Lsr, "Lsr", RustLsr, LsrModel, PairwiseDataset, {
         // The step budget is per estimator (walks need far more than power
         // passes), so an omitted `steps` follows the chosen estimator.
         p.steps = steps.unwrap_or_else(|| p.estimator.default_steps());
+        if let Some(v) = tolerance {
+            p.tolerance = v;
+        }
         if let Some(v) = seed {
             p.seed = v;
         }

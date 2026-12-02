@@ -25,7 +25,7 @@ def test_lsr_recovers_head_to_head_strength_ratio():
 
 
 @pytest.mark.parametrize(
-    ("estimator", "steps"), [("power-method", 20), ("monte-carlo", 1000)]
+    ("estimator", "steps"), [("power-method", 10000), ("monte-carlo", 1000)]
 )
 def test_lsr_default_steps_follow_the_estimator(estimator, steps):
     d = pg.PairwiseDataset()
@@ -372,3 +372,51 @@ def test_default_budgets_converge_on_the_same_data():
     d = _uneven_pairs()
     for algo in (pg.BradleyTerryMM(), pg.ThurstoneMosteller(), pg.ILsr(), pg.Whr(), pg.Colley()):
         assert len(algo.fit(d).scores()) == 5
+
+
+def _endorsements():
+    g = pg.GraphDataset()
+    for src, dst in [("a", "b"), ("b", "c"), ("c", "a"), ("a", "c"), ("d", "a"), ("c", "d")]:
+        g.push(src, dst, 1.0)
+    return g
+
+
+def test_pagerank_stops_at_its_tolerance():
+    g = _endorsements()
+    loose = pg.PageRank(tolerance=1e-3).fit(g).scores()
+    tight = pg.PageRank(tolerance=1e-13).fit(g).scores()
+    assert sum(tight.values()) == pytest.approx(1.0)
+    assert max(abs(loose[k] - tight[k]) for k in tight) < 1e-2
+    assert loose != tight
+
+
+@pytest.mark.parametrize(
+    "fit",
+    [
+        lambda: pg.PageRank(iterations=2).fit(_endorsements()),
+        lambda: pg.BiRank(iterations=2, alpha=0.85, beta=0.85).fit(_endorsements()),
+        lambda: pg.Lsr(steps=2).fit(_uneven_pairs()),
+    ],
+)
+def test_power_iterations_raise_when_the_budget_runs_out(fit):
+    with pytest.raises(pg.NumericError, match="did not converge"):
+        fit()
+
+
+def test_lsr_monte_carlo_runs_exactly_its_steps():
+    m = pg.Lsr(estimator="monte-carlo", steps=50, tolerance=1e-300).fit(_uneven_pairs())
+    assert len(m.scores()) == 5
+
+
+def test_bradley_terry_sgd_descends_to_the_mle():
+    d = _uneven_pairs()
+    sgd = pg.BradleyTerryLR().fit(d).scores()
+    mm = {k: math.log(v) for k, v in pg.BradleyTerryMM().fit(d).scores().items()}
+    centre = lambda s: {k: v - sum(s.values()) / len(s) for k, v in s.items()}
+    sgd, mm = centre(sgd), centre(mm)
+    assert max(abs(sgd[k] - mm[k]) for k in mm) < 1e-2
+
+
+def test_bradley_terry_sgd_raises_when_the_budget_runs_out():
+    with pytest.raises(pg.NumericError, match="did not converge"):
+        pg.BradleyTerryLR(passes=10).fit(_uneven_pairs())

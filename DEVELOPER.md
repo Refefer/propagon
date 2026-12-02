@@ -193,7 +193,7 @@ group.
 The README catalog has a usage block for every command; this is the dense
 tuning reference for the flags that change results most.
 
-**`tournament bradley-terry-model`** — `--estimator mm` (exact MM iteration, the default) or `sgd` (logistic gradient descent: streams better, supports `--passes/--alpha/--decay`). MM needs a connected comparison graph with no undefeated entities; mitigations built in: `--remove-total-losers`, `--create-fake-games W`, `--random-subgraph-links N`. Tighten `--tolerance` (default 1e-6) for publication-grade fits.
+**`tournament bradley-terry-model`** — `--estimator mm` (exact MM iteration, the default) or `sgd` (logistic gradient descent: streams better, supports `--passes/--sgd-tolerance/--alpha/--decay`; `--passes` is the budget for reaching the tolerance). MM needs a connected comparison graph with no undefeated entities; mitigations built in: `--remove-total-losers`, `--create-fake-games W`, `--random-subgraph-links N`. Tighten `--tolerance` (default 1e-6) for publication-grade fits.
 
 **`tournament generalized-bradley-terry`** — `--tie-model none|davidson|rao-kupper` (default `davidson`) models draws; `--home-advantage` estimates a multiplicative edge for the side listed **first**. Fitted tie ν/θ and home γ are reported on stderr. (Handles ties natively, so it has its own `--tie-model` and no `--ties`.)
 
@@ -213,7 +213,7 @@ tuning reference for the flags that change results most.
 
 **`tournament covariate-bradley-terry`** — `--features FILE` (required; rows `entity x1 … xd`), `--l2` ridge penalty, `--intercepts` adds per-entity offsets (needs `--l2 > 0`). Fitted coefficients β print to stderr.
 
-**`tournament luce-spectral-ranking`** — `--estimator power` (deterministic, default) or `monte-carlo` (`--steps` walk length, `--seed`). Scores are log-scale and mean-centered; only differences mean anything.
+**`tournament luce-spectral-ranking`** — `--estimator power` (deterministic, default; runs to `--tolerance` within a `--steps` budget) or `monte-carlo` (`--steps` exact walk length, `--seed`). Scores are log-scale and mean-centered; only differences mean anything.
 
 **`tournament kemeny`** — `--algo insertion` (fast, ~97%+ of optimum on hard instances) or `de` (differential evolution, bigger budget via `--passes`). NP-hard exactly: both are principled heuristics.
 

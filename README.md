@@ -173,7 +173,7 @@ With `--per-state`, every `state:action` token gets a frequency between 0 and 1 
 **CLI usage:**
 
 ```bash
-propagon graph birank --alpha 0.85 --beta 0.85 --iterations 20 interactions.txt
+propagon graph birank --alpha 0.85 --beta 0.85 --tolerance 1e-10 interactions.txt
 ```
 
 **Library usage:**
@@ -1561,7 +1561,7 @@ You have 200 pairwise A/B test results from your website — for instance, visit
 **CLI usage**
 
 ```bash
-propagon tournament luce-spectral-ranking --estimator power --steps 50 baseball.2018
+propagon tournament luce-spectral-ranking --estimator power --tolerance 1e-10 baseball.2018
 ```
 
 **Library usage**
@@ -1575,7 +1575,7 @@ games.push("ARI", "COL", 1.0).unwrap();
 games.push("ARI", "NYM", 1.0).unwrap();
 games.push("COL", "NYM", 1.0).unwrap();
 
-let model = Lsr { estimator: Estimator::PowerMethod, steps: 50, ..Default::default() }.fit(&games).unwrap();
+let model = Lsr { estimator: Estimator::PowerMethod, tolerance: 1e-10, ..Default::default() }.fit(&games).unwrap();
 for (id, score) in model.sorted_scores() {
     println!("{}: {:.4}", id, score);
 }
@@ -1960,7 +1960,7 @@ Imagine you're analyzing a Wikipedia link graph of 10,000 articles and want to i
 **CLI usage**
 
 ```bash
-propagon graph page-rank --damping-factor 0.85 --sink-dispersion uniform --iterations 100 wikipedia-links.txt
+propagon graph page-rank --damping-factor 0.85 --sink-dispersion uniform --tolerance 1e-12 wikipedia-links.txt
 ```
 
 **Library usage**
@@ -3026,9 +3026,9 @@ To continue where you left off, pass `--load-state` with the same file along wit
 
 ## Iteration budgets and convergence
 
-Algorithms that iterate to a tolerance (Bradley-Terry, Plackett-Luce, Thurstone-Mosteller, I-LSR, Whole-History Rating, the Generalized/Team/Covariate/Crowd Bradley-Terry variants, Rank Centrality, SerialRank, Offense-Defense, Keener, Random Walker, HITS, Katz, LeaderRank, MC4, and the conjugate-gradient solves behind Colley, Massey and HodgeRank) treat `--iterations` as a budget, not a stopping point. If the budget runs out before `--tolerance` is met, the run fails with a numerical error rather than returning the unfinished estimate — an unconverged result depends on the budget and is not the fit. When that happens, raise `--iterations`, loosen `--tolerance`, or check the data: separable inputs (a side that never loses) and nearly disconnected graphs have no finite optimum to converge to.
+Algorithms that iterate to a tolerance (Bradley-Terry by MM or SGD, Plackett-Luce, Thurstone-Mosteller, Luce Spectral Ranking's power method, I-LSR, Whole-History Rating, the Generalized/Team/Covariate/Crowd Bradley-Terry variants, Rank Centrality, SerialRank, Offense-Defense, Keener, Random Walker, PageRank, BiRank, HITS, Katz, LeaderRank, MC4, and the conjugate-gradient solves behind Colley, Massey and HodgeRank) treat `--iterations` (or `--steps`, `--passes`) as a budget, not a stopping point. If the budget runs out before `--tolerance` is met, the run fails with a numerical error rather than returning the unfinished estimate — an unconverged result depends on the budget and is not the fit. When that happens, raise `--iterations`, loosen `--tolerance`, or check the data: separable inputs (a side that never loses) and nearly disconnected graphs have no finite optimum to converge to.
 
-Two groups are deliberately different. Fixed-step methods — PageRank, BiRank, Luce Spectral Ranking's power steps, Bradley-Terry SGD, ES-RUM — run exactly the number of passes you ask for. Nash averaging returns its best point at the budget together with a certified duality gap, which is the number to check.
+Two groups are deliberately different. Sampling and search methods have no fixed point to settle on and run exactly the number of steps you ask for: Luce Spectral Ranking's Monte Carlo walks, the random-utility evolution strategy (whose pass count sets its cooling schedule), and the Kemeny and Mallows searches. Nash averaging returns its best point at the budget together with a certified duality gap, which is the number to check.
 
 ## Upgrading to 3.0
 
@@ -3058,7 +3058,9 @@ Two groups are deliberately different. Fixed-step methods — PageRank, BiRank, 
 **Changed defaults**
 
 - mElo `--lr-rating` is 0.1 (was 16); ratings are on the natural-log scale.
-- Luce Spectral Ranking's default power budget is 20 steps (was 10); each is now a lazy half-step.
+- PageRank and BiRank run to a tolerance (`--tolerance`, defaults 1e-12 and 1e-10) within a budget of 1,000 iterations; they used to run exactly 10.
+- Luce Spectral Ranking's power method runs to `--tolerance` (default 1e-10) within a budget of 10,000 lazy half-steps; it used to run exactly 10 full steps.
+- Bradley-Terry SGD descends until no score moves by `--sgd-tolerance` (default 1e-8) within a budget of 100,000 passes; it used to run exactly 10, which left scores far short of the optimum.
 - Crowd Bradley-Terry `--iterations` is 10,000 (was 200).
 
 ## See also

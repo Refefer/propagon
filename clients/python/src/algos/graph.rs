@@ -27,10 +27,11 @@ custom_batch!(
         /// "none"; `teleport` is a `Teleport` (uniform or seeded) for
         /// personalization.
         #[new]
-        #[pyo3(signature = (*, damping=None, iterations=None, sink=None, teleport=None))]
+        #[pyo3(signature = (*, damping=None, iterations=None, tolerance=None, sink=None, teleport=None))]
         fn new(
             damping: Option<f64>,
             iterations: Option<usize>,
+            tolerance: Option<f64>,
             sink: Option<String>,
             teleport: Option<PyRef<'_, Teleport>>,
         ) -> PyResult<Self> {
@@ -40,6 +41,9 @@ custom_batch!(
             }
             if let Some(v) = iterations {
                 p.iterations = v;
+            }
+            if let Some(v) = tolerance {
+                p.tolerance = v;
             }
             if let Some(s) = sink {
                 p.sink = unit_enum(&s, "sink", "reverse, all, uniform, none")?;
@@ -61,6 +65,7 @@ scalar_batch!(Hits, "Hits", RustHits, HitsModel, GraphDataset, {
 model_class!(BiRankModel, "BiRankModel", propagon::algos::BiRankModel);
 scalar_batch!(BiRank, "BiRank", RustBiRank, BiRankModel, GraphDataset, {
     iterations: usize,
+    tolerance: f64,
     alpha: f64,
     beta: f64,
     seed: u64,

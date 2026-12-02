@@ -32,7 +32,12 @@ batch_model!(KCoreMod, GuestKCoreModel, CoreKCore);
 batch_model!(LeaderRankMod, GuestLeaderRankModel, CoreLeaderRank);
 
 fn pr_build(p: PageRankParams) -> Result<PageRank, Error> {
-    let mut pr = merge_params!(p, PageRank, scalar { damping }, usize { iterations });
+    let mut pr = merge_params!(
+        p,
+        PageRank,
+        scalar { damping, tolerance },
+        usize { iterations }
+    );
     if let Some(s) = p.sink {
         pr.sink = sink(s);
     }
@@ -53,7 +58,7 @@ fn bi_rank_build(p: BiRankParams) -> Result<BiRank, Error> {
     Ok(merge_params!(
         p,
         BiRank,
-        scalar { alpha, beta, seed },
+        scalar { alpha, beta, seed, tolerance },
         usize { iterations }
     ))
 }

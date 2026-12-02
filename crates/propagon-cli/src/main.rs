@@ -370,8 +370,13 @@ fn tournament_cmd() -> Command {
                 ))
                 .arg(opt_def::<usize>(
                     "passes",
-                    "(sgd) Passes per period",
+                    "(sgd) Pass budget per period",
                     BradleyTerryLR::default().passes,
+                ))
+                .arg(opt_def::<f64>(
+                    "sgd-tolerance",
+                    "(sgd) Largest score change per pass that stops the fit",
+                    BradleyTerryLR::default().tolerance,
                 ))
                 .arg(opt_def::<f64>(
                     "alpha",
@@ -391,7 +396,12 @@ fn tournament_cmd() -> Command {
                 .about("Luce spectral ranking (fast Plackett-Luce estimate)")
                 .arg(opt::<usize>(
                     "steps",
-                    "Power passes / walk steps (omit for the estimator's default)",
+                    "Power pass budget / exact walk steps (omit for the estimator's default)",
+                ))
+                .arg(opt_def::<f64>(
+                    "tolerance",
+                    "(power) L1 change per pass that stops the fit",
+                    Lsr::default().tolerance,
                 ))
                 .arg(
                     Arg::new("estimator")
@@ -1099,8 +1109,13 @@ fn graph_cmd() -> Command {
                 .about("PageRank over an endorsement graph (src endorses dst)")
                 .arg(opt_def::<usize>(
                     "iterations",
-                    "Power iterations",
+                    "Power iteration budget",
                     PageRank::default().iterations,
+                ))
+                .arg(opt_def::<f64>(
+                    "tolerance",
+                    "L1 change per pass that stops the fit",
+                    PageRank::default().tolerance,
                 ))
                 .arg(opt_def::<f64>(
                     "damping-factor",
@@ -1168,8 +1183,13 @@ fn graph_cmd() -> Command {
                 .about("BiRank over a bipartite interaction graph")
                 .arg(opt_def::<usize>(
                     "iterations",
-                    "Sweeps",
+                    "Sweep budget",
                     BiRank::default().iterations,
+                ))
+                .arg(opt_def::<f64>(
+                    "tolerance",
+                    "Mean score change per sweep that stops the fit",
+                    BiRank::default().tolerance,
                 ))
                 .arg(opt_def::<f64>(
                     "alpha",
@@ -1897,6 +1917,7 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
             "sgd" => {
                 let mut algo = BradleyTerryLR::default();
                 set(sm, "passes", &mut algo.passes);
+                set(sm, "sgd-tolerance", &mut algo.tolerance);
                 set(sm, "alpha", &mut algo.alpha);
                 set(sm, "decay", &mut algo.decay);
                 algo.thrifty = sm.get_flag("thrifty");
@@ -1945,6 +1966,7 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
                 algo.steps = algo.estimator.default_steps();
             }
             set(sm, "steps", &mut algo.steps);
+            set(sm, "tolerance", &mut algo.tolerance);
             set(sm, "seed", &mut algo.seed);
 
             let data = ctx.pairwise()?;
@@ -2509,6 +2531,7 @@ fn run_graph(algo: &str, sm: &ArgMatches) -> Result<()> {
             let mut pr = PageRank::default();
             set(sm, "damping-factor", &mut pr.damping);
             set(sm, "iterations", &mut pr.iterations);
+            set(sm, "tolerance", &mut pr.tolerance);
 
             pr.sink = match choice(sm, "sink-dispersion", "reverse") {
                 "all" => Sink::All,
@@ -2576,6 +2599,7 @@ fn run_graph(algo: &str, sm: &ArgMatches) -> Result<()> {
         "birank" => {
             let mut br = BiRank::default();
             set(sm, "iterations", &mut br.iterations);
+            set(sm, "tolerance", &mut br.tolerance);
             set(sm, "alpha", &mut br.alpha);
             set(sm, "beta", &mut br.beta);
             set(sm, "seed", &mut br.seed);

@@ -4,10 +4,11 @@
 //!
 //! Tiers (see `scripts/capture_golden.sh`):
 //! - **T (tolerance)**: numeric agreement per entity — rate, glicko2,
-//!   btm-mm, btm-lr, kemeny (insertion), lsr (power, degree-corrected —
+//!   btm-mm, kemeny (insertion), lsr (power, degree-corrected —
 //!   see `lsr_matches_degree_corrected_golden`), page-rank.
 //! - **S (sanity)**: rank correlation ≥ 0.95 — es-rum, birank (their RNG
-//!   streams legitimately differ from v1's retired `random`/xorshift crates).
+//!   streams legitimately differ from v1's retired `random`/xorshift crates)
+//!   and btm-lr (v1 stopped after 10 passes; v2 descends to a tolerance).
 //!
 //! Note on `rate-090.out`: v1 declared `--confidence-interval 0.9` but its
 //! handler matched `"0.90"`, so the capture silently produced **P50** values.
@@ -139,13 +140,21 @@ fn btm_mm_matches_golden() -> TestResult {
     assert_tier_t(&["tournament", "bradley-terry-model"], "btm-mm.out", 1e-4)
 }
 
+/// v1 stopped its descent after 10 passes, well short of the optimum v2
+/// runs to, so the values differ by design; the ranking must not.
 #[test]
-fn btm_lr_matches_golden() -> TestResult {
-    assert_tier_t(
-        &["tournament", "bradley-terry-model", "--estimator", "sgd"],
-        "btm-lr.out",
-        1e-3,
-    )
+fn btm_lr_rank_correlates_with_golden() -> TestResult {
+    let got = parse(&run(&[
+        "tournament",
+        "bradley-terry-model",
+        "--estimator",
+        "sgd",
+    ])?)?;
+    let want = golden("btm-lr.out")?;
+    assert_eq!(got.len(), want.len(), "btm-lr.out: entity count");
+    let rho = spearman(&got, &want);
+    assert!(rho >= 0.95, "btm-lr spearman {rho}");
+    Ok(())
 }
 
 #[test]
@@ -184,17 +193,12 @@ fn lsr_half_log_degree() -> Result<HashMap<String, f64>, Box<dyn std::error::Err
 /// v1 discounted the stationary mass by sqrt(degree); v2 divides by the full
 /// degree (the correct jump-chain correction). The chain is unchanged, so the
 /// v1 golden maps onto v2 exactly: subtract the missing half log-degree and
-/// re-center. v2's power pass is also a lazy half-step, so it is run to
-/// convergence; v1's 20 plain passes were within tolerance of the same
+/// re-center. v2's power pass is also a lazy half-step and runs to its
+/// tolerance; v1's 20 plain passes were within tolerance of the same
 /// stationary distribution.
 #[test]
 fn lsr_matches_degree_corrected_golden() -> TestResult {
-    let got = parse(&run(&[
-        "tournament",
-        "luce-spectral-ranking",
-        "--steps",
-        "200",
-    ])?)?;
+    let got = parse(&run(&["tournament", "luce-spectral-ranking"])?)?;
     let want = golden("lsr.out")?;
     let half_log_degree = lsr_half_log_degree()?;
     assert_eq!(got.len(), want.len(), "lsr.out: entity count");
@@ -321,14 +325,7 @@ fn new_subcommands_run() -> TestResult {
     }
 
     for alias in ["rate", "btm", "lsr", "rum", "borda"] {
-        let extra: &[&str] = if alias == "lsr" {
-            &["--steps", "5"]
-        } else {
-            &[]
-        };
-        let mut args = vec!["tournament", alias];
-        args.extend_from_slice(extra);
-        let out = parse(&run(&args)?)?;
+        let out = parse(&run(&["tournament", alias])?)?;
         assert_eq!(out.len(), 30, "alias {alias} works");
     }
 

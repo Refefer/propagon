@@ -23,6 +23,7 @@ use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
+use crate::algos::common::require_converged;
 use crate::dataset::GraphDataset;
 use crate::error::{Error, Result};
 use crate::interner::Interner;
@@ -35,8 +36,13 @@ use crate::traits::{FitOptions, RankModel, Ranker};
 /// propagation.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BiRank {
-    /// Number of alternating propagation sweeps.
+    /// Budget of alternating propagation sweeps. Spending it all without
+    /// meeting `tolerance` is an `Error::Numeric`, never a silent return of
+    /// the last iterate.
     pub iterations: usize,
+    /// Stop once the mean absolute score change of a sweep, summed over
+    /// the two sides, drops below this.
+    pub tolerance: f64,
     /// Propagation weight of the `dst`-side (item) update; `1 − alpha` goes
     /// to the uniform query vector.
     pub alpha: f64,
@@ -50,7 +56,8 @@ pub struct BiRank {
 impl Default for BiRank {
     fn default() -> Self {
         Self {
-            iterations: 10,
+            iterations: 1000,
+            tolerance: 1e-10,
             alpha: 1.0,
             beta: 1.0,
             seed: 2019,
@@ -228,6 +235,8 @@ impl Ranker for BiRank {
         };
 
         progress.start("birank sweeps", Some(self.iterations as u64));
+        let mut converged = false;
+
         for it in 0..self.iterations {
             let p_err = sweep(
                 &mut dst_scores,
@@ -247,8 +256,20 @@ impl Ranker for BiRank {
             );
             progress.update(it as u64 + 1);
             progress.message(&format!("p err {p_err:0.3e}, u err {u_err:0.3e}"));
+
+            if p_err + u_err < self.tolerance {
+                converged = true;
+                break;
+            }
         }
         progress.finish();
+        require_converged(
+            converged,
+            "birank",
+            self.iterations,
+            "sweeps",
+            self.tolerance,
+        )?;
 
         Ok(BiRankModel {
             params: *self,
@@ -298,6 +319,7 @@ mod tests {
             beta: 0.85,
             iterations: 200,
             seed: 1,
+            ..Default::default()
         }
         .fit(&graph())
         .unwrap();
