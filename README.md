@@ -2042,7 +2042,8 @@ You'd pick Plackett-Luce over a simple Borda count when you care about *why* an 
 
 **When to avoid:**
 - You need absolute, comparable scores across different datasets — the model is only identified up to location and scale, so raw μ values are relative within each fit.
-- Your dataset is very small (fewer than ~5 comparisons per entity) — the per-entity σ parameter is hard to identify with sparse data; use Bradley-Terry instead.
+- Most pairs have met only a handful of times — a σ per entity overfits thin data and the predicted win probabilities become overconfident. Pass `--fixed` to pin every σ to 1, which gives the Thurstone-Mosteller fit, or use Bradley-Terry.
+- Entities do not really differ in consistency — the extra σ parameters then only add noise, and Bradley-Terry or Thurstone-Mosteller rank slightly better.
 
 **CLI usage:**
 ```bash
@@ -2067,7 +2068,7 @@ for (name, mu, sigma) in model.distributions() {
 ```
 
 **What the numbers mean:**
-Each entity gets two numbers: μ (mean utility, higher = stronger) and σ (standard deviation of utility, higher = more volatile). A high μ with low σ means consistently strong; high μ with high σ means strong on average but unpredictable — the 'good but erratic' profile. Because the model is identified only up to location and scale, only differences between entities matter: if Alice has μ=1.5 and Bob μ=0.8, Alice is stronger, but the absolute values have no meaning outside this dataset. The win probability between any two entities is computed from the Gaussian CDF of (μ_i − μ_j) / sqrt(σ_i² + σ_j²).
+Each entity gets two numbers: μ (mean utility, higher = stronger) and σ (standard deviation of utility, higher = more volatile). A high μ with low σ means consistently strong; high μ with high σ means strong on average but unpredictable — the 'good but erratic' profile. Because the model is identified only up to location and scale, only differences between entities matter: if Alice has μ=1.5 and Bob μ=0.8, Alice is stronger, but the absolute values have no meaning outside this dataset. The win probability between any two entities is the Gaussian CDF of (μ_i − μ_j) / (σ_i + σ_j): the two spreads add, so a matchup involving an erratic entity is closer to a coin flip. The fit maximizes the likelihood of the observed wins and losses under those probabilities, searching with random perturbations, so results depend on `--seed` and it always runs exactly `--passes` passes.
 
 ### Random Walker
 

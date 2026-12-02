@@ -432,7 +432,7 @@ fn tournament_cmd() -> Command {
         .subcommand(with_bootstrap(with_ties(with_path(
             Command::new("random-utility-model")
                 .visible_alias("rum")
-                .about("Gaussian random-utility model via evolution strategies")
+                .about("Gaussian random-utility model, fit by likelihood via evolution strategies")
                 .arg(opt_def::<usize>(
                     "passes",
                     "ES iterations",
@@ -445,7 +445,7 @@ fn tournament_cmd() -> Command {
                 ))
                 .arg(opt_def::<f64>(
                     "gamma",
-                    "L2 regularization",
+                    "Penalty on the size of each entity's (mu, sigma)",
                     EsRum::default().gamma,
                 ))
                 .arg(opt_def::<usize>(
