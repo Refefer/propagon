@@ -234,7 +234,13 @@ fn es_rum_build(p: EsRumParams) -> Result<EsRum, Error> {
     let mut a = merge_params!(
         p,
         EsRum,
-        scalar { alpha, gamma, seed },
+        scalar {
+            alpha,
+            gamma,
+            sigma_shrinkage,
+            virtual_games,
+            seed
+        },
         usize {
             passes,
             min_obs,
