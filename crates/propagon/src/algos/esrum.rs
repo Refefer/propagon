@@ -1,15 +1,23 @@
-//! ES-RUM: Gaussian random-utility model fit by evolution strategies
+//! ES-RUM: random-utility model fit by evolution strategies
 //! (`docs/algorithms.md` §1.5).
 //!
-//! Each entity gets a `(μ, σ)` pair — a Gaussian utility distribution — so an
-//! entity can be "good but erratic". Fitting is gradient-free: populations of
-//! perturbed parameter sets are scored by the binomial log-likelihood of the
-//! observed pairwise records and blended back (v1's two-level ES: per-entity
-//! fine tuning plus population-level steps).
+//! Each entity gets a `(μ, σ)` pair — the mean and spread of its utility
+//! distribution — so an entity can be "good but erratic". Fitting is
+//! gradient-free: perturbed parameter sets are scored against the observed
+//! pairwise records and blended back (v1's two-level ES: per-entity fine
+//! tuning plus population-level steps).
+//!
+//! The search only ever asks two things of the model, and both are
+//! pluggable: [`RumDistribution`] answers "how likely is `i` to beat `j`",
+//! and [`RumObjective`] answers "how badly does that prediction miss the
+//! record". Neither needs a derivative, which is the point of using an
+//! evolution strategy here — a family with no closed-form win probability
+//! is integrated numerically and fitted the same way.
 //!
 //! Assumes weights are win counts: a row `(a, b, x)` is `x` wins of `a` over
-//! `b`. A matchup's spread is `σ_i + σ_j` (v1's link), not the
-//! `sqrt(σ_i² + σ_j²)` of independent Gaussians.
+//! `b`. The Gaussian family keeps v1's link — a matchup's spread is
+//! `σ_i + σ_j`, not the `sqrt(σ_i² + σ_j²)` of independent Gaussians; the
+//! other families use the exact probability for independent utilities.
 //!
 //! Identifiability caveat (v1-documented): the model is identified only up to
 //! location/scale; outputs are normalized and meaningful **relatively**.
@@ -55,6 +63,141 @@ pub enum RumMode {
     FixedSigma,
 }
 
+/// Number of quadrature nodes for a family with no closed-form win
+/// probability: enough for win probabilities good to a few thousandths.
+/// The cost of such a fit grows in proportion.
+const QUADRATURE_NODES: usize = 32;
+
+/// The shape of each entity's utility noise. Every family is standardized
+/// to mean 0 and standard deviation 1, so `μ` is always the mean utility
+/// and `σ` its standard deviation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RumDistribution {
+    /// Normal noise, with v1's closed-form link `Φ((μ_i − μ_j)/(σ_i + σ_j))`.
+    #[default]
+    Gaussian,
+    /// Logistic noise: symmetric with heavier tails than the Gaussian.
+    Logistic,
+    /// Laplace (double-exponential) noise: sharply peaked with heavy tails,
+    /// so results well away from an entity's mean are less surprising.
+    Laplace,
+    /// Gumbel noise: right-skewed, for entities whose best days are further
+    /// above their mean than their worst days are below it.
+    Gumbel,
+}
+
+impl RumDistribution {
+    /// Scale that gives the standard logistic unit variance.
+    const LOGISTIC_SCALE: f64 = 0.551_328_895_421_792_1;
+    /// Scale that gives the standard Laplace unit variance.
+    const LAPLACE_SCALE: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    /// Scale that gives the standard Gumbel unit variance.
+    const GUMBEL_SCALE: f64 = 0.779_696_801_233_675_7;
+    /// Euler–Mascheroni constant: the standard Gumbel's mean, subtracted so
+    /// the family is centred on its mean.
+    const EULER_GAMMA: f64 = 0.577_215_664_901_532_9;
+
+    /// CDF of the standardized family at `x`.
+    fn cdf(self, x: f64) -> f64 {
+        match self {
+            RumDistribution::Gaussian => mathx::norm_cdf(x),
+            RumDistribution::Logistic => 1.0 / (1.0 + (-x / Self::LOGISTIC_SCALE).exp()),
+            RumDistribution::Laplace => {
+                let tail = 0.5 * (-x.abs() / Self::LAPLACE_SCALE).exp();
+                if x < 0.0 { tail } else { 1.0 - tail }
+            }
+            RumDistribution::Gumbel => {
+                (-(-(x / Self::GUMBEL_SCALE + Self::EULER_GAMMA)).exp()).exp()
+            }
+        }
+    }
+
+    /// Quantile of the standardized family at probability `p ∈ (0, 1)`.
+    fn quantile(self, p: f64) -> f64 {
+        match self {
+            RumDistribution::Gaussian => mathx::norm_ppf(p),
+            RumDistribution::Logistic => Self::LOGISTIC_SCALE * (p / (1.0 - p)).ln(),
+            RumDistribution::Laplace => {
+                if p < 0.5 {
+                    Self::LAPLACE_SCALE * (2.0 * p).ln()
+                } else {
+                    -Self::LAPLACE_SCALE * (2.0 * (1.0 - p)).ln()
+                }
+            }
+            RumDistribution::Gumbel => Self::GUMBEL_SCALE * (-(-p.ln()).ln() - Self::EULER_GAMMA),
+        }
+    }
+
+    /// Equal-probability quadrature nodes of the standardized family (the
+    /// midpoints of `QUADRATURE_NODES` equal slices of probability), or
+    /// none for a family whose win probability is closed-form.
+    fn nodes(self) -> Vec<f64> {
+        match self {
+            RumDistribution::Gaussian => Vec::new(),
+            RumDistribution::Logistic | RumDistribution::Laplace | RumDistribution::Gumbel => (0
+                ..QUADRATURE_NODES)
+                .map(|k| self.quantile((k as f64 + 0.5) / QUADRATURE_NODES as f64))
+                .collect(),
+        }
+    }
+
+    /// `P(U_a > U_b)` for independent utilities `U = μ + σ·Z`, averaging
+    /// `b`'s CDF over `a`'s quadrature nodes.
+    fn one_sided(self, nodes: &[f64], a: (f64, f64), b: (f64, f64)) -> f64 {
+        let sum: f64 = nodes
+            .iter()
+            .map(|z| self.cdf((a.0 + a.1 * z - b.0) / b.1))
+            .sum();
+        sum / nodes.len() as f64
+    }
+
+    /// Probability that an entity at `(μ, σ) = a` beats one at `b`.
+    ///
+    /// Closed-form for the Gaussian. Otherwise integrated numerically from
+    /// both sides and averaged, so that `P(a beats b) + P(b beats a)` is
+    /// exactly 1 despite the quadrature error — each pair is scored from
+    /// both entities' records and the two must agree.
+    fn win_probability(self, nodes: &[f64], a: (f64, f64), b: (f64, f64)) -> f64 {
+        match self {
+            RumDistribution::Gaussian => mathx::norm_cdf((a.0 - b.0) / (a.1 + b.1)),
+            RumDistribution::Logistic | RumDistribution::Laplace | RumDistribution::Gumbel => {
+                0.5 * (self.one_sided(nodes, a, b) + 1.0 - self.one_sided(nodes, b, a))
+            }
+        }
+    }
+}
+
+/// How a predicted win rate is scored against an observed record (lower is
+/// better). The search needs no derivative, so any function of the
+/// prediction and the record can stand here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RumObjective {
+    /// Negative binomial log-likelihood: the maximum-likelihood fit. An
+    /// upset against a confident prediction is punished without bound.
+    #[default]
+    LogLikelihood,
+    /// Brier score, `(outcome − rate)²` per game: also a proper scoring
+    /// rule, but bounded, so a few freak results move the fit less.
+    Brier,
+}
+
+impl RumObjective {
+    /// Cost of predicting `rate` for a record of `wins` out of `games`.
+    fn loss(self, rate: f64, wins: f64, games: f64) -> f64 {
+        match self {
+            RumObjective::LogLikelihood => {
+                let rate = rate.clamp(RATE_FLOOR, 1.0 - RATE_FLOOR);
+                -(wins * rate.ln() + (games - wins) * (1.0 - rate).ln())
+            }
+            RumObjective::Brier => {
+                wins * (1.0 - rate) * (1.0 - rate) + (games - wins) * rate * rate
+            }
+        }
+    }
+}
+
 /// How many whole-policy candidates the population step tries per pass, and
 /// how many of the best it blends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +234,12 @@ impl RumPopulation {
 pub struct EsRum {
     /// Whether per-entity σ is learned or pinned to 1.
     pub mode: RumMode,
+    /// Shape of the utility noise.
+    pub distribution: RumDistribution,
+    /// How predictions are scored against the record. The regularizer
+    /// defaults were tuned for the log-likelihood; the Brier score is on a
+    /// smaller scale, so the same settings regularize it more strongly.
+    pub objective: RumObjective,
     /// ES passes per search stage. A fixed-sigma fit is one stage; a
     /// learned-sigma fit runs two (means with σ pinned, then means and σ
     /// together), so it costs `2 · passes`.
@@ -128,6 +277,8 @@ impl Default for EsRum {
     fn default() -> Self {
         Self {
             mode: RumMode::default(),
+            distribution: RumDistribution::default(),
+            objective: RumObjective::default(),
             passes: 100,
             alpha: 1.0,
             individual_candidates: 20,
@@ -253,12 +404,6 @@ const VIRTUAL_GAMES_DEFAULT: f64 = 1.0;
 /// log-likelihood.
 const RATE_FLOOR: f64 = 1e-12;
 
-/// Negative log-likelihood of `wins` out of `games` at a predicted `rate`.
-fn binomial_nll(rate: f64, wins: f64, games: f64) -> f64 {
-    let rate = rate.clamp(RATE_FLOOR, 1.0 - RATE_FLOOR);
-    -(wins * rate.ln() + (games - wins) * (1.0 - rate).ln())
-}
-
 /// Which search stage a fit is in.
 #[derive(Clone, Copy)]
 enum Stage {
@@ -313,6 +458,8 @@ struct Search<'a> {
     params: &'a EsRum,
     stage: Stage,
     graph: &'a CompGraph,
+    /// Quadrature nodes of `params.distribution` (empty when closed-form).
+    nodes: &'a [f64],
 }
 
 impl Search<'_> {
@@ -324,17 +471,22 @@ impl Search<'_> {
         }
     }
 
-    /// Negative binomial log-likelihood of one entity's record against each
-    /// of its opponents, given everyone else's `(μ, σ)` in `all`.
-    fn nll(&self, dist: &[f64; 2], comps: &[(usize, (f64, f64))], all: &[[f64; 2]]) -> f64 {
-        let s_sigma = self.sigma(dist[1]);
+    /// Predicted rate at which an entity at `a` beats one at `b`.
+    fn rate(&self, a: (f64, f64), b: (f64, f64)) -> f64 {
+        self.params.distribution.win_probability(self.nodes, a, b)
+    }
+
+    /// Data misfit of one entity: the objective's loss on its record against
+    /// each of its opponents, given everyone else's `(μ, σ)` in `all`.
+    fn misfit(&self, dist: &[f64; 2], comps: &[(usize, (f64, f64))], all: &[[f64; 2]]) -> f64 {
+        let own = (dist[0], self.sigma(dist[1]));
 
         comps
             .iter()
             .map(|(o_idx, (wins, n))| {
                 let [e_mu, e_sigma] = all[*o_idx];
-                let spread = s_sigma + self.sigma(e_sigma);
-                binomial_nll(mathx::norm_cdf((dist[0] - e_mu) / spread), *wins, *n)
+                let rate = self.rate(own, (e_mu, self.sigma(e_sigma)));
+                self.params.objective.loss(rate, *wins, *n)
             })
             .sum()
     }
@@ -343,35 +495,33 @@ impl Search<'_> {
     /// penalty on the size of `(μ, σ)`, the pull of `ln σ` toward the
     /// common spread, and the virtual games against an average opponent.
     ///
-    /// The last two are what pin the model's free scale: the likelihood is
+    /// The last two are what pin the model's free scale: the data misfit is
     /// unchanged when every μ and σ is multiplied by a constant, and both
-    /// terms are smallest when the typical σ is 1.
+    /// terms are smallest when the typical σ is 1. The virtual games are
+    /// scored like real ones, by the same distribution and objective.
     fn penalty(&self, dist: &[f64; 2]) -> f64 {
         let p = self.params;
         let (mu, sigma) = (dist[0], self.sigma(dist[1]));
         let log_sigma = sigma.ln();
-        let vs_average = mathx::norm_cdf(mu / (sigma + 1.0));
+        let vs_average = self.rate((mu, sigma), (0.0, 1.0));
 
         p.gamma * (mu * mu + sigma * sigma).sqrt()
             + p.sigma_shrinkage * log_sigma * log_sigma
-            + binomial_nll(vs_average, p.virtual_games, 2.0 * p.virtual_games)
+            + p.objective
+                .loss(vs_average, p.virtual_games, 2.0 * p.virtual_games)
     }
 
     /// Fitness of one entity's `(μ, σ)` with the rest held at `all` (lower
-    /// is better): its negative log-likelihood plus its penalties.
-    ///
-    /// A proper scoring rule, unlike the absolute win-rate gap v1 used:
-    /// that one is minimized by predicting 0 or 1 for any pair with only a
-    /// game or two, which made sparse fits wildly overconfident.
+    /// is better): its data misfit plus its penalties.
     fn score(&self, dist: &[f64; 2], comps: &[(usize, (f64, f64))], all: &[[f64; 2]]) -> f64 {
-        self.nll(dist, comps, all) + self.penalty(dist)
+        self.misfit(dist, comps, all) + self.penalty(dist)
     }
 
-    /// The penalized negative log-likelihood of a whole policy. Each pair
-    /// appears in both entities' records, so the data terms are halved.
+    /// The penalized misfit of a whole policy. Each pair appears in both
+    /// entities' records, so the data terms are halved.
     fn score_all(&self, policy: &[[f64; 2]]) -> f64 {
         parallel::par_map_indexed(policy.len(), |idx| {
-            0.5 * self.nll(&policy[idx], &self.graph[idx], policy) + self.penalty(&policy[idx])
+            0.5 * self.misfit(&policy[idx], &self.graph[idx], policy) + self.penalty(&policy[idx])
         })
         .into_iter()
         .sum()
@@ -542,6 +692,8 @@ impl Ranker for EsRum {
         };
         progress.start("es-rum passes", Some((stages.len() * self.passes) as u64));
 
+        let nodes = self.distribution.nodes();
+
         let policy = parallel::run_scoped(opts, || {
             let mut policy = self.initial_policy(&graph);
             for (idx, stage) in stages.iter().enumerate() {
@@ -549,6 +701,7 @@ impl Ranker for EsRum {
                     params: self,
                     stage: *stage,
                     graph: &graph,
+                    nodes: &nodes,
                 };
                 policy = search.run(policy, progress, (idx * self.passes) as u64);
             }
@@ -745,6 +898,119 @@ mod tests {
             params,
             stage: Stage::Variances,
             graph,
+            nodes: &[],
+        }
+    }
+
+    const FAMILIES: [RumDistribution; 4] = [
+        RumDistribution::Gaussian,
+        RumDistribution::Logistic,
+        RumDistribution::Laplace,
+        RumDistribution::Gumbel,
+    ];
+
+    /// Every family is standardized: its quantile inverts its CDF, and its
+    /// quadrature nodes have mean 0 and variance 1 (to quadrature accuracy;
+    /// the heavy-tailed families lose a little variance in the end slices).
+    #[test]
+    fn families_are_standardized() {
+        for family in FAMILIES {
+            for p in [0.01, 0.2, 0.5, 0.8, 0.99] {
+                let back = family.cdf(family.quantile(p));
+                assert!((back - p).abs() < 1e-6, "{family:?} at {p}: {back}");
+            }
+
+            let nodes: Vec<f64> = (0..20_000)
+                .map(|k| family.quantile((k as f64 + 0.5) / 20_000.0))
+                .collect();
+            let mean = nodes.iter().sum::<f64>() / nodes.len() as f64;
+            let var = nodes.iter().map(|z| (z - mean).powi(2)).sum::<f64>() / nodes.len() as f64;
+            assert!(mean.abs() < 1e-3, "{family:?} mean {mean}");
+            assert!((var - 1.0).abs() < 1e-2, "{family:?} variance {var}");
+        }
+    }
+
+    /// The quadrature reproduces, to within its accuracy of a few
+    /// thousandths, the two closed forms that exist at equal spreads: a difference of Gumbels is logistic (the Bradley-Terry
+    /// link), and a difference of Laplaces at gap `d` (in units of the
+    /// scale) wins with probability `1 − ½·e^(−d)·(1 + d/2)`.
+    #[test]
+    fn quadrature_matches_closed_forms() {
+        for gap in [0.0, 0.3, 1.0, 2.5] {
+            for sigma in [0.5, 1.0, 2.0] {
+                let gumbel = RumDistribution::Gumbel;
+                let got = gumbel.win_probability(&gumbel.nodes(), (gap, sigma), (0.0, sigma));
+                let want = 1.0 / (1.0 + (-gap / (RumDistribution::GUMBEL_SCALE * sigma)).exp());
+                assert!(
+                    (got - want).abs() < 4e-3,
+                    "gumbel {gap}/{sigma}: {got} vs {want}"
+                );
+
+                let laplace = RumDistribution::Laplace;
+                let got = laplace.win_probability(&laplace.nodes(), (gap, sigma), (0.0, sigma));
+                let d = gap / (RumDistribution::LAPLACE_SCALE * sigma);
+                let want = 1.0 - 0.5 * (-d).exp() * (1.0 + d / 2.0);
+                assert!(
+                    (got - want).abs() < 4e-3,
+                    "laplace {gap}/{sigma}: {got} vs {want}"
+                );
+            }
+        }
+    }
+
+    /// Both entities score the same pair, so the two views must agree
+    /// exactly — including for a skewed family at unequal spreads.
+    #[test]
+    fn win_probabilities_are_complementary() {
+        for family in FAMILIES {
+            let nodes = family.nodes();
+            let (a, b) = ((0.7, 0.4), (-0.2, 1.9));
+            let sum = family.win_probability(&nodes, a, b) + family.win_probability(&nodes, b, a);
+            assert!((sum - 1.0).abs() < 1e-12, "{family:?}: {sum}");
+        }
+    }
+
+    /// Gumbel noise is right-skewed, which the Gaussian cannot express: an
+    /// erratic entity with the same mean as a steady one is the underdog,
+    /// because most of its draws sit below its mean.
+    #[test]
+    fn gumbel_skew_makes_the_erratic_entity_the_underdog() {
+        let gumbel = RumDistribution::Gumbel;
+        let p = gumbel.win_probability(&gumbel.nodes(), (0.0, 3.0), (0.0, 0.1));
+        assert!(p < 0.45, "{p}");
+
+        let gaussian = RumDistribution::Gaussian;
+        let even = gaussian.win_probability(&[], (0.0, 3.0), (0.0, 0.1));
+        assert!((even - 0.5).abs() < 1e-6, "{even}");
+    }
+
+    /// Brier hand values: predicting 0.8 for 3 wins in 4 costs
+    /// 3·0.2² + 1·0.8² = 0.76, and stays bounded where the log-likelihood
+    /// blows up.
+    #[test]
+    fn brier_loss_matches_hand_values_and_is_bounded() {
+        let got = RumObjective::Brier.loss(0.8, 3.0, 4.0);
+        assert!((got - 0.76).abs() < 1e-12, "{got}");
+        assert_eq!(RumObjective::Brier.loss(0.0, 1.0, 1.0), 1.0);
+        assert!(RumObjective::LogLikelihood.loss(0.0, 1.0, 1.0) > 20.0);
+    }
+
+    /// Every family and objective recovers the obvious order.
+    #[test]
+    fn every_family_and_objective_recovers_the_order() {
+        for distribution in FAMILIES {
+            for objective in [RumObjective::LogLikelihood, RumObjective::Brier] {
+                let m = EsRum {
+                    distribution,
+                    objective,
+                    passes: 30,
+                    ..Default::default()
+                }
+                .fit(&data())
+                .unwrap();
+                let order: Vec<&str> = m.sorted_scores().iter().map(|e| e.0).collect();
+                assert_eq!(order, vec!["a", "b", "c"], "{distribution:?} {objective:?}");
+            }
         }
     }
 

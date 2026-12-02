@@ -50,11 +50,11 @@ use propagon::algos::{
     HomeAdvantage, ILsr, KCore, Katz, Keener, Kemeny, KemenyAlgo, KemenyPasses, LeaderRank, LinUcb,
     LinUcbModel, Lmsr, Lsr, MElo, Mallows, Massey, Mc4, McValue, Missing, MovElo, NashAveraging,
     OddsDevig, OffenseDefense, OpinionPool, PageRank, PairwiseTests, PlackettLuce, PoolKind,
-    RandomWalker, RankCentrality, ResampleScheme, RumMode, RumPopulation, SerialRank, Sink,
-    SlidingWindowUcb, SourceBudget, SwUcbModel, TdValue, TeamAggregate, TeamBradleyTerry, Teleport,
-    ThurstoneMosteller, TieModel, ValueCompare, Visit, WengLin, WengLinVariant, Whr, WinRate,
-    Winsorize, brier_score, calibration_table, closing_line_value, extract_components,
-    fractional_kelly, log_loss,
+    RandomWalker, RankCentrality, ResampleScheme, RumDistribution, RumMode, RumObjective,
+    RumPopulation, SerialRank, Sink, SlidingWindowUcb, SourceBudget, SwUcbModel, TdValue,
+    TeamAggregate, TeamBradleyTerry, Teleport, ThurstoneMosteller, TieModel, ValueCompare, Visit,
+    WengLin, WengLinVariant, Whr, WinRate, Winsorize, brier_score, calibration_table,
+    closing_line_value, extract_components, fractional_kelly, log_loss,
 };
 use propagon::{
     Error, FitOptions, MarginTies, OnlineRanker, Progress, RankModel, Ranker, Resample, Result,
@@ -432,7 +432,21 @@ fn tournament_cmd() -> Command {
         .subcommand(with_bootstrap(with_ties(with_path(
             Command::new("random-utility-model")
                 .visible_alias("rum")
-                .about("Gaussian random-utility model, fit by likelihood via evolution strategies")
+                .about("Random-utility model (a mean and spread per entity), fit by evolution strategies")
+                .arg(
+                    Arg::new("distribution")
+                        .long("distribution")
+                        .value_parser(["gaussian", "logistic", "laplace", "gumbel"])
+                        .default_value("gaussian")
+                        .help("Shape of the utility noise"),
+                )
+                .arg(
+                    Arg::new("objective")
+                        .long("objective")
+                        .value_parser(["log-likelihood", "brier"])
+                        .default_value("log-likelihood")
+                        .help("How predictions are scored against the record"),
+                )
                 .arg(opt_def::<usize>(
                     "passes",
                     "ES passes per stage (a learned-sigma fit runs two stages)",
@@ -2038,6 +2052,17 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
             set(sm, "min-obs", &mut es.min_obs);
             set(sm, "prior", &mut es.prior);
             set(sm, "seed", &mut es.seed);
+
+            es.distribution = match choice(sm, "distribution", "gaussian") {
+                "logistic" => RumDistribution::Logistic,
+                "laplace" => RumDistribution::Laplace,
+                "gumbel" => RumDistribution::Gumbel,
+                _ => RumDistribution::Gaussian,
+            };
+            es.objective = match choice(sm, "objective", "log-likelihood") {
+                "brier" => RumObjective::Brier,
+                _ => RumObjective::LogLikelihood,
+            };
 
             // clap enforces that the two population flags come together.
             if let (Some(&candidates), Some(&blend)) = (
