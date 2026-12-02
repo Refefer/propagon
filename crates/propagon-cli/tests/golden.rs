@@ -11,7 +11,7 @@
 //!   btm-lr (v1 stopped after 10 passes; v2 descends to a tolerance).
 //!
 //! ES-RUM is not held to v1: v2 fits it by likelihood, where v1 minimized
-//! an absolute win-rate gap. Its fixed-variance mode is checked against the
+//! an absolute win-rate gap. Its fixed-sigma mode is checked against the
 //! Bradley-Terry capture instead.
 //!
 //! Note on `rate-090.out`: v1 declared `--confidence-interval 0.9` but its
@@ -241,15 +241,15 @@ fn page_rank_matches_golden() -> TestResult {
 }
 
 /// v1's ES-RUM minimized an absolute win-rate gap; v2 maximizes the
-/// likelihood, so v1's capture is no longer the reference. With variances
+/// likelihood, so v1's capture is no longer the reference. With every σ
 /// pinned the model is a probit Bradley-Terry, whose order on this data is
 /// the Bradley-Terry order.
 #[test]
-fn es_rum_fixed_variance_orders_like_bradley_terry() -> TestResult {
+fn es_rum_fixed_sigma_orders_like_bradley_terry() -> TestResult {
     let got = parse(&run(&[
         "tournament",
         "random-utility-model",
-        "--fixed",
+        "--fixed-sigma",
         "--passes",
         "100",
     ])?)?;

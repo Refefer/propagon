@@ -432,7 +432,7 @@ def test_es_rum_virtual_games_bound_an_undefeated_entity():
     d.push("low", "mid")
 
     def gap(**kw):
-        s = pg.EsRum(distribution="fixed-normal", **kw).fit(d).scores()
+        s = pg.EsRum(mode="fixed-sigma", **kw).fit(d).scores()
         return s["champ"] - s["mid"]
 
     assert gap() < 4.0

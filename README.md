@@ -2042,8 +2042,8 @@ You'd pick Plackett-Luce over a simple Borda count when you care about *why* an 
 
 **When to avoid:**
 - You need absolute, comparable scores across different datasets — the model is only identified up to location and scale, so raw μ values are relative within each fit.
-- Most pairs have met only a handful of times — there is little evidence for a σ per entity, so the default shrinkage keeps every σ near the common value and the result is close to `--fixed` (the Thurstone-Mosteller model) at twice the cost.
-- Entities do not really differ in consistency — the extra σ parameters then only add noise; pass `--fixed`, or use Bradley-Terry.
+- Most pairs have met only a handful of times — there is little evidence for a σ per entity, so the default shrinkage keeps every σ near the common value and the result is close to `--fixed-sigma` (the Thurstone-Mosteller model) at twice the cost.
+- Entities do not really differ in consistency — the extra σ parameters then only add noise; pass `--fixed-sigma`, or use Bradley-Terry.
 
 **CLI usage:**
 ```bash
@@ -2052,7 +2052,7 @@ propagon tournament random-utility-model --passes 200 --gamma 0.001 --seed 42 ch
 
 **Library usage:**
 ```rust
-use propagon::algos::{EsRum, RumDistribution};
+use propagon::algos::{EsRum, RumMode};
 use propagon::Ranker;
 
 let mut data = propagon::PairwiseDataset::new();
@@ -2068,9 +2068,9 @@ for (name, mu, sigma) in model.distributions() {
 ```
 
 **What the numbers mean:**
-Each entity gets two numbers: μ (mean utility, higher = stronger) and σ (standard deviation of utility, higher = more volatile). A high μ with low σ means consistently strong; high μ with high σ means strong on average but unpredictable — the 'good but erratic' profile. Because the model is identified only up to location and scale, only differences between entities matter: if Alice has μ=1.5 and Bob μ=0.8, Alice is stronger, but the absolute values have no meaning outside this dataset. The win probability between any two entities is the Gaussian CDF of (μ_i − μ_j) / (σ_i + σ_j): the two spreads add, so a matchup involving an erratic entity is closer to a coin flip. The fit maximizes the likelihood of the observed wins and losses under those probabilities, searching with random perturbations, so results depend on `--seed` and it always runs exactly `--passes` passes per stage (one stage with `--fixed`, two otherwise: means first, then means and σ together).
+Each entity gets two numbers: μ (mean utility, higher = stronger) and σ (standard deviation of utility, higher = more volatile). A high μ with low σ means consistently strong; high μ with high σ means strong on average but unpredictable — the 'good but erratic' profile. Because the model is identified only up to location and scale, only differences between entities matter: if Alice has μ=1.5 and Bob μ=0.8, Alice is stronger, but the absolute values have no meaning outside this dataset. The win probability between any two entities is the Gaussian CDF of (μ_i − μ_j) / (σ_i + σ_j): the two spreads add, so a matchup involving an erratic entity is closer to a coin flip. The fit maximizes the likelihood of the observed wins and losses under those probabilities, searching with random perturbations, so results depend on `--seed` and it always runs exactly `--passes` passes per stage (one stage with `--fixed-sigma`, two otherwise: means first, then means and σ together).
 
-Two settings guard against overfitting thin data, and both matter less the more games an entity has. `--virtual-games` (default 1) gives every entity that many wins and losses against an average opponent, which keeps an undefeated or winless entity's μ finite. `--sigma-shrinkage` (default 3) pulls each σ toward the common spread, so an entity is only called erratic when its record supports it; raise it toward the `--fixed` model, or set it to 0 to leave σ free.
+Two settings guard against overfitting thin data, and both matter less the more games an entity has. `--virtual-games` (default 1) gives every entity that many wins and losses against an average opponent, which keeps an undefeated or winless entity's μ finite. `--sigma-shrinkage` (default 3) pulls each σ toward the common spread, so an entity is only called erratic when its record supports it; raise it toward the `--fixed-sigma` model, or set it to 0 to leave σ free.
 
 ### Random Walker
 
@@ -3058,7 +3058,7 @@ Two groups are deliberately different. Sampling and search methods have no fixed
 - Crowd Bradley-Terry learns under symmetric reliability priors and runs to convergence; its default budget is 10,000 EM rounds.
 - Bootstrap intervals for Bradley-Terry MM and Plackett-Luce pool only scores on the fitted scale.
 - The Random Utility Model is fit by likelihood instead of by the absolute gap between predicted and observed win rates, which made sparse fits overconfident. Its random perturbations are also drawn independently per entity and pass, so the same seed gives different numbers than before.
-- The Random Utility Model regularizes by default (`--virtual-games 1`, `--sigma-shrinkage 3`) and fits the means before freeing σ, so a learned-variance fit costs `2 × --passes`. Set both to 0 for the unregularized fit. Model state saved by earlier versions lacks the two settings and no longer loads.
+- The Random Utility Model regularizes by default (`--virtual-games 1`, `--sigma-shrinkage 3`) and fits the means before freeing σ, so a learned-sigma fit costs `2 × --passes`. Set both to 0 for the unregularized fit. Its two modes are renamed: `--fixed` is `--fixed-sigma`, and the library's `distribution` setting (`gaussian` / `fixed-normal`) is `mode` (`learned-sigma` / `fixed-sigma`). Model state saved by earlier versions lacks the two settings and no longer loads.
 
 **Changed defaults**
 

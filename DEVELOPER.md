@@ -217,7 +217,7 @@ tuning reference for the flags that change results most.
 
 **`tournament kemeny`** — `--algo insertion` (fast, ~97%+ of optimum on hard instances) or `de` (differential evolution, bigger budget via `--passes`). NP-hard exactly: both are principled heuristics.
 
-**`tournament random-utility-model`** — `--passes` evolution-strategy iterations, `--gamma` regularization, `--fixed` pins variances (Thurstone-style). Outputs `μ σ` per entity; values are relative.
+**`tournament random-utility-model`** — `--passes` evolution-strategy iterations, `--gamma` regularization, `--fixed-sigma` pins every σ to 1 instead of learning one per entity. Outputs `μ σ` per entity; values are relative.
 
 **`tournament massey` / `colley` / `keener`** — Massey reads `|threshold|` as the **margin of victory** (margins required); Colley uses game counts and ignores margins by design; Keener reads scores per direction. `--margin-ties error|discard|zero` controls tie rows. Keener's `--no-skew` disables blowout damping, `--no-normalize-games` the unequal-schedule correction.
 

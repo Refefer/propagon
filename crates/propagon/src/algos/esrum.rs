@@ -44,24 +44,24 @@ use crate::progress::Progress;
 use crate::state;
 use crate::traits::{FitOptions, RankModel, Ranker};
 
-/// Utility-noise family.
+/// Whether each entity's spread σ is learned or shared.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum RumDistribution {
-    /// Per-entity variance is learned (σ ≥ 1e-5).
+pub enum RumMode {
+    /// Every entity gets its own learned σ (σ ≥ 1e-5).
     #[default]
-    Gaussian,
-    /// All variances pinned to 1 (Thurstone-style).
-    FixedNormal,
+    LearnedSigma,
+    /// Every σ is pinned to 1 (the Thurstone-Mosteller model).
+    FixedSigma,
 }
 
 /// ES-RUM parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EsRum {
-    /// Whether per-entity variance is learned or pinned to 1.
-    pub distribution: RumDistribution,
-    /// ES passes per search stage. A fixed-variance fit is one stage; a
-    /// Gaussian fit runs two (means with σ pinned, then means and σ
+    /// Whether per-entity σ is learned or pinned to 1.
+    pub mode: RumMode,
+    /// ES passes per search stage. A fixed-sigma fit is one stage; a
+    /// learned-sigma fit runs two (means with σ pinned, then means and σ
     /// together), so it costs `2 · passes`.
     pub passes: usize,
     /// Initial perturbation scale (decays on stagnation).
@@ -89,7 +89,7 @@ pub struct EsRum {
 impl Default for EsRum {
     fn default() -> Self {
         Self {
-            distribution: RumDistribution::default(),
+            mode: RumMode::default(),
             passes: 100,
             alpha: 1.0,
             gamma: 1e-3,
@@ -256,9 +256,9 @@ struct Search<'a> {
 impl Search<'_> {
     /// The spread an entity's stored σ stands for in this stage.
     fn sigma(&self, raw: f64) -> f64 {
-        match (self.stage, self.params.distribution) {
-            (Stage::Means, _) | (_, RumDistribution::FixedNormal) => 1.0,
-            (Stage::Variances, RumDistribution::Gaussian) => raw.max(1e-5),
+        match (self.stage, self.params.mode) {
+            (Stage::Means, _) | (_, RumMode::FixedSigma) => 1.0,
+            (Stage::Variances, RumMode::LearnedSigma) => raw.max(1e-5),
         }
     }
 
@@ -462,7 +462,7 @@ impl Ranker for EsRum {
     type Data = PairwiseDataset;
     type Model = EsRumModel;
 
-    /// Fits the means with every σ pinned to 1, then — in Gaussian mode —
+    /// Fits the means with every σ pinned to 1, then — in learned-sigma mode —
     /// frees σ and continues from there, so the variance search starts from
     /// a sensible ranking instead of from win-rate quantiles.
     fn fit_opts(&self, data: &PairwiseDataset, opts: &FitOptions<'_>) -> Result<EsRumModel> {
@@ -473,9 +473,9 @@ impl Ranker for EsRum {
 
         let progress = opts.progress;
         let graph = self.build_graph(data);
-        let stages: &[Stage] = match self.distribution {
-            RumDistribution::FixedNormal => &[Stage::Means],
-            RumDistribution::Gaussian => &[Stage::Means, Stage::Variances],
+        let stages: &[Stage] = match self.mode {
+            RumMode::FixedSigma => &[Stage::Means],
+            RumMode::LearnedSigma => &[Stage::Means, Stage::Variances],
         };
         progress.start("es-rum passes", Some((stages.len() * self.passes) as u64));
 
@@ -774,7 +774,7 @@ mod tests {
             s["champ"] - s["mid"]
         };
         let fixed = EsRum {
-            distribution: RumDistribution::FixedNormal,
+            mode: RumMode::FixedSigma,
             ..Default::default()
         };
 
@@ -787,7 +787,7 @@ mod tests {
         assert!(free > 2.0 * anchored, "free {free} vs anchored {anchored}");
     }
 
-    /// Strong shrinkage holds every σ at the common spread, so the Gaussian
+    /// Strong shrinkage holds every σ at the common spread, so the learned-sigma
     /// fit reports the same σ for everyone.
     #[test]
     fn strong_shrinkage_equalizes_sigma() {
@@ -836,7 +836,7 @@ mod tests {
 
         let d = data();
         let es = EsRum {
-            distribution: RumDistribution::FixedNormal,
+            mode: RumMode::FixedSigma,
             passes: 300,
             ..unregularized()
         }
