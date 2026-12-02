@@ -7,7 +7,7 @@
 use serde::de::DeserializeOwned;
 
 use crate::bindings::exports::propagon::core::graph::{Sink, SourceBudget, Teleport};
-use crate::bindings::exports::propagon::core::pairwise::DuelingPolicy;
+use crate::bindings::exports::propagon::core::pairwise::{DuelingPolicy, RumPopulation};
 use crate::bindings::exports::propagon::core::rewards::BanditPolicy;
 use crate::bindings::exports::propagon::core::trajectories::{
     Granularity, PairwiseTests, Winsorize,
@@ -66,6 +66,17 @@ pub(crate) fn kemeny_passes(p: KemenyPasses) -> propagon::algos::KemenyPasses {
     match p {
         KemenyPasses::Auto => propagon::algos::KemenyPasses::Auto,
         KemenyPasses::Fixed(n) => propagon::algos::KemenyPasses::Fixed(n as usize),
+    }
+}
+
+/// WIT `rum-population` -> `propagon::algos::RumPopulation`.
+pub(crate) fn rum_population(p: RumPopulation) -> propagon::algos::RumPopulation {
+    match p {
+        RumPopulation::Auto => propagon::algos::RumPopulation::Auto,
+        RumPopulation::Fixed(size) => propagon::algos::RumPopulation::Fixed {
+            candidates: size.candidates as usize,
+            blend: size.blend as usize,
+        },
     }
 }
 

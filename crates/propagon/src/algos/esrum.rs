@@ -55,6 +55,37 @@ pub enum RumMode {
     FixedSigma,
 }
 
+/// How many whole-policy candidates the population step tries per pass, and
+/// how many of the best it blends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RumPopulation {
+    /// Scale with the data: `max(100, n^0.7)` candidates for `n` entities,
+    /// blending the best tenth (at least 3).
+    #[default]
+    Auto,
+    /// Exactly `candidates` per pass, blending the best `blend`.
+    Fixed {
+        /// Whole-policy perturbations scored per pass.
+        candidates: usize,
+        /// How many of the best are blended into the next policy.
+        blend: usize,
+    },
+}
+
+impl RumPopulation {
+    /// `(candidates, blend)` for a problem of `n_entities`.
+    fn sizes(self, n_entities: usize) -> (usize, usize) {
+        match self {
+            RumPopulation::Auto => {
+                let candidates = ((n_entities as f64).powf(0.7).max(100.0)) as usize;
+                (candidates, (candidates / 10).max(3))
+            }
+            RumPopulation::Fixed { candidates, blend } => (candidates, blend),
+        }
+    }
+}
+
 /// ES-RUM parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EsRum {
@@ -66,6 +97,13 @@ pub struct EsRum {
     pub passes: usize,
     /// Initial perturbation scale (decays on stagnation).
     pub alpha: f64,
+    /// Perturbations of its own `(μ, σ)` each entity tries per pass.
+    pub individual_candidates: usize,
+    /// How many of an entity's best perturbations are blended into its
+    /// next `(μ, σ)`.
+    pub individual_blend: usize,
+    /// Size of the population step that runs when per-entity tuning stalls.
+    pub population: RumPopulation,
     /// Penalty weight on each entity's `sqrt(μ² + σ²)`, added to its
     /// negative log-likelihood.
     pub gamma: f64,
@@ -92,6 +130,9 @@ impl Default for EsRum {
             mode: RumMode::default(),
             passes: 100,
             alpha: 1.0,
+            individual_candidates: 20,
+            individual_blend: 3,
+            population: RumPopulation::default(),
             gamma: 1e-3,
             sigma_shrinkage: SIGMA_SHRINKAGE_DEFAULT,
             virtual_games: VIRTUAL_GAMES_DEFAULT,
@@ -126,6 +167,27 @@ impl EsRum {
             if !(value >= 0.0 && value.is_finite()) {
                 return Err(Error::InvalidInput(format!(
                     "es-rum {name} must be non-negative, got {value}"
+                )));
+            }
+        }
+
+        let (candidates, blend) = match self.population {
+            // Auto sizes are valid by construction.
+            RumPopulation::Auto => (1, 1),
+            RumPopulation::Fixed { candidates, blend } => (candidates, blend),
+        };
+        for (name, candidates, blend) in [
+            (
+                "individual",
+                self.individual_candidates,
+                self.individual_blend,
+            ),
+            ("population", candidates, blend),
+        ] {
+            if blend == 0 || blend > candidates {
+                return Err(Error::InvalidInput(format!(
+                    "es-rum {name} step must blend between 1 and all of its candidates, \
+                     got {blend} of {candidates}"
                 )));
             }
         }
@@ -315,8 +377,9 @@ impl Search<'_> {
         .sum()
     }
 
-    /// Per-entity fine tuning (v1 `tune_indivs`): 20 local perturbations,
-    /// blend the best 3, keep only if the entity's own fitness improves.
+    /// Per-entity fine tuning (v1 `tune_indivs`): `individual_candidates`
+    /// local perturbations, blend the best `individual_blend`, keep only if
+    /// the entity's own fitness improves.
     fn tune_individuals(
         &self,
         policy: &[[f64; 2]],
@@ -324,13 +387,14 @@ impl Search<'_> {
         normal: &Normal<f64>,
         it: usize,
     ) {
-        let weights = decay_weights(3);
+        let p = self.params;
+        let weights = decay_weights(p.individual_blend);
         parallel::par_for_each_mut(out, |c_idx, candidate| {
             let comps = &self.graph[c_idx];
             let seed = stream_seed(self.params.seed, self.stage, Phase::Individual, it, c_idx);
             let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
 
-            let mut grads: Vec<(f64, [f64; 2])> = (0..20)
+            let mut grads: Vec<(f64, [f64; 2])> = (0..p.individual_candidates)
                 .map(|_| {
                     let g = [
                         candidate[0] + normal.sample(&mut rng),
@@ -342,7 +406,7 @@ impl Search<'_> {
             grads.sort_by(|a, b| a.0.total_cmp(&b.0));
 
             let mut next = *candidate;
-            for (w, (_, g)) in weights.iter().zip(grads.iter().take(3)) {
+            for (w, (_, g)) in weights.iter().zip(grads.iter()) {
                 next[0] += w * (g[0] - candidate[0]);
                 next[1] += w * (g[1] - candidate[1]);
             }
@@ -398,8 +462,7 @@ impl Search<'_> {
     /// phase that fails cools its own perturbation scale.
     fn run(&self, mut policy: Vec<[f64; 2]>, progress: &dyn Progress, done: u64) -> Vec<[f64; 2]> {
         let p = self.params;
-        let n_gradients = ((self.graph.len() as f64).powf(0.7).max(100.0)) as usize;
-        let n_children = ((n_gradients as f64 / 10.0).max(3.0)) as usize;
+        let (n_gradients, n_children) = p.population.sizes(self.graph.len());
         let weights = decay_weights(n_children);
 
         let decay_rate = ((p.alpha / 100.0).ln() / p.passes as f64).exp();
@@ -803,6 +866,48 @@ mod tests {
         }
     }
 
+    /// The automatic population follows the documented rule, and a fixed
+    /// one is used as given.
+    #[test]
+    fn population_sizes_follow_the_rule() {
+        assert_eq!(RumPopulation::Auto.sizes(20), (100, 10));
+        assert_eq!(RumPopulation::Auto.sizes(3902), (326, 32));
+        let fixed = RumPopulation::Fixed {
+            candidates: 8,
+            blend: 2,
+        };
+        assert_eq!(fixed.sizes(3902), (8, 2));
+    }
+
+    /// Search sizes are real inputs: a different candidate count is a
+    /// different (still valid) fit.
+    #[test]
+    fn search_sizes_change_the_fit() {
+        let base = EsRum {
+            passes: 20,
+            ..Default::default()
+        };
+        let small = EsRum {
+            individual_candidates: 4,
+            individual_blend: 1,
+            population: RumPopulation::Fixed {
+                candidates: 6,
+                blend: 2,
+            },
+            ..base
+        };
+        let a = base.fit(&data()).unwrap();
+        let b = small.fit(&data()).unwrap();
+
+        let order = |m: &EsRumModel| -> Vec<String> {
+            m.sorted_scores().iter().map(|e| e.0.to_string()).collect()
+        };
+        assert_eq!(order(&b), vec!["a", "b", "c"]);
+        let sa: Vec<f64> = a.scores().map(|(_, s)| s).collect();
+        let sb: Vec<f64> = b.scores().map(|(_, s)| s).collect();
+        assert_ne!(sa, sb);
+    }
+
     #[test]
     fn invalid_params_are_rejected() {
         for algo in [
@@ -820,6 +925,21 @@ mod tests {
             },
             EsRum {
                 virtual_games: -0.5,
+                ..Default::default()
+            },
+            EsRum {
+                individual_blend: 0,
+                ..Default::default()
+            },
+            EsRum {
+                individual_candidates: 2,
+                ..Default::default()
+            },
+            EsRum {
+                population: RumPopulation::Fixed {
+                    candidates: 4,
+                    blend: 5,
+                },
                 ..Default::default()
             },
         ] {

@@ -775,12 +775,29 @@ interface pairwise {
     fit-warm-blade-chest: func(params: blade-chest-params, data: borrow<pairwise-dataset>, init: borrow<blade-chest-model>) -> result<blade-chest-model, error>;
     load-blade-chest: func(state: string) -> result<blade-chest-model, error>;
 
+    /// A fixed population step for ES-RUM: `candidates` whole-policy
+    /// perturbations per pass, blending the best `blend`.
+    record rum-population-size {
+        candidates: u32,
+        blend: u32,
+    }
+
+    /// Size of the ES-RUM population step. `auto` scales with the data:
+    /// max(100, n^0.7) candidates, blending the best tenth (at least 3).
+    variant rum-population {
+        auto,
+        fixed(rum-population-size),
+    }
+
     /// `mode`: "learned-sigma" (a σ per entity) or "fixed-sigma" (every σ
     /// pinned to 1).
     record es-rum-params {
         mode: option<string>,
         passes: option<u32>,
         alpha: option<f64>,
+        individual-candidates: option<u32>,
+        individual-blend: option<u32>,
+        population: option<rum-population>,
         gamma: option<f64>,
         sigma-shrinkage: option<f64>,
         virtual-games: option<f64>,

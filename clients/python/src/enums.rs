@@ -18,8 +18,8 @@ use propagon::GameOutcome as RustGameOutcome;
 use propagon::algos::{
     BanditPolicy as RustBanditPolicy, DuelingPolicy as RustDuelingPolicy,
     Granularity as RustGranularity, KemenyPasses as RustKemenyPasses,
-    PairwiseTests as RustPairwiseTests, SourceBudget as RustSourceBudget, Teleport as RustTeleport,
-    Winsorize as RustWinsorize,
+    PairwiseTests as RustPairwiseTests, RumPopulation as RustRumPopulation,
+    SourceBudget as RustSourceBudget, Teleport as RustTeleport, Winsorize as RustWinsorize,
 };
 
 use crate::convert::narrow_f32;
@@ -275,6 +275,37 @@ impl KemenyPasses {
     }
 }
 
+/// Size of the population step in `EsRum`.
+#[pyclass(name = "RumPopulation", module = "propagon._propagon", frozen)]
+pub struct RumPopulation {
+    pub(crate) inner: RustRumPopulation,
+}
+
+#[pymethods]
+impl RumPopulation {
+    /// Scale with the data: max(100, n^0.7) candidates, blending the best
+    /// tenth (at least 3).
+    #[classmethod]
+    fn auto(_cls: &Bound<'_, PyType>) -> Self {
+        Self {
+            inner: RustRumPopulation::Auto,
+        }
+    }
+
+    /// Exactly `candidates` whole-policy perturbations per pass, blending
+    /// the best `blend`.
+    #[classmethod]
+    fn fixed(_cls: &Bound<'_, PyType>, candidates: usize, blend: usize) -> Self {
+        Self {
+            inner: RustRumPopulation::Fixed { candidates, blend },
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!("RumPopulation({:?})", self.inner)
+    }
+}
+
 /// Outlier clipping for `McValue`.
 #[pyclass(name = "Winsorize", module = "propagon._propagon", frozen)]
 pub struct Winsorize {
@@ -371,6 +402,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Granularity>()?;
     m.add_class::<SourceBudget>()?;
     m.add_class::<KemenyPasses>()?;
+    m.add_class::<RumPopulation>()?;
     m.add_class::<Winsorize>()?;
     m.add_class::<Teleport>()?;
     m.add_class::<PairwiseTests>()?;
@@ -385,6 +417,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "Granularity",
     "SourceBudget",
     "KemenyPasses",
+    "RumPopulation",
     "Winsorize",
     "Teleport",
     "PairwiseTests",

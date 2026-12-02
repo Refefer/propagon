@@ -446,3 +446,30 @@ def test_es_rum_rejects_negative_regularizers():
     for kw in ({"sigma_shrinkage": -1.0}, {"virtual_games": -1.0}):
         with pytest.raises(pg.InvalidInputError):
             pg.EsRum(**kw).fit(d)
+
+
+def test_es_rum_search_sizes_are_configurable_and_validated():
+    d = pg.PairwiseDataset()
+    for _ in range(4):
+        d.push("a", "b")
+        d.push("b", "c")
+    d.push("b", "a")
+    d.push("c", "b")
+
+    small = pg.EsRum(
+        passes=20,
+        individual_candidates=4,
+        individual_blend=1,
+        population=pg.RumPopulation.fixed(6, 2),
+    ).fit(d)
+    assert [n for n, _ in small.sorted_scores()] == ["a", "b", "c"]
+    assert small.scores() != pg.EsRum(passes=20).fit(d).scores()
+
+    for kw in (
+        {"individual_blend": 0},
+        {"individual_candidates": 2},
+        {"population": pg.RumPopulation.fixed(4, 5)},
+    ):
+        with pytest.raises(pg.InvalidInputError):
+            pg.EsRum(**kw).fit(d)
+
