@@ -63,6 +63,10 @@ describe("phase-3 pairwise coverage", () => {
     ["blade-chest", (d) => pairwise.fitBladeChest({}, d)],
     ["es-rum", (d) => pairwise.fitEsRum({}, d)],
     [
+      "es-rum with gumbel noise and a brier objective",
+      (d) => pairwise.fitEsRum({ distribution: "gumbel", objective: "brier", passes: 10 }, d),
+    ],
+    [
       "es-rum with fixed search sizes",
       (d) =>
         pairwise.fitEsRum(

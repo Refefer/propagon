@@ -2072,6 +2072,8 @@ Each entity gets two numbers: μ (mean utility, higher = stronger) and σ (stand
 
 Two settings guard against overfitting thin data, and both matter less the more games an entity has. `--virtual-games` (default 1) gives every entity that many wins and losses against an average opponent, which keeps an undefeated or winless entity's μ finite. `--sigma-shrinkage` (default 3) pulls each σ toward the common spread, so an entity is only called erratic when its record supports it; raise it toward the `--fixed-sigma` model, or set it to 0 to leave σ free.
 
+Because the search needs no derivatives, both the noise shape and the scoring rule can be swapped. `--distribution` picks the shape of each entity's utility noise — `gaussian` (default), `logistic` and `laplace` (heavier tails, so upsets are less surprising), or `gumbel` (right-skewed: best days sit further from the mean than worst days). Every shape is scaled so μ is the mean and σ the standard deviation. Only the Gaussian has a formula for the win probability; the others are integrated numerically, which made fits 15 to 25 times slower on a 3,900-entity dataset. `--objective` picks how predictions are scored: `log-likelihood` (default) or `brier`, which is bounded and so less swayed by a few freak results. The regularizer defaults were tuned for the log-likelihood.
+
 The size of the search is adjustable too. Each pass, every entity tries `--individual-candidates` perturbations of its own (μ, σ) (default 20) and blends the best `--individual-blend` (default 3). When that stalls, a population step scores whole-policy perturbations: by default max(100, n^0.7) of them for n entities, blending the best tenth; `--population-candidates` and `--population-blend` (given together) fix those counts. Runtime grows roughly in proportion to the candidate counts.
 
 ### Random Walker
@@ -3060,6 +3062,7 @@ Two groups are deliberately different. Sampling and search methods have no fixed
 - Crowd Bradley-Terry learns under symmetric reliability priors and runs to convergence; its default budget is 10,000 EM rounds.
 - Bootstrap intervals for Bradley-Terry MM and Plackett-Luce pool only scores on the fitted scale.
 - The Random Utility Model is fit by likelihood instead of by the absolute gap between predicted and observed win rates, which made sparse fits overconfident. Its random perturbations are also drawn independently per entity and pass, so the same seed gives different numbers than before.
+- The Random Utility Model gains `--distribution` (gaussian, logistic, laplace, gumbel) and `--objective` (log-likelihood, brier); the defaults reproduce the Gaussian likelihood fit.
 - The Random Utility Model regularizes by default (`--virtual-games 1`, `--sigma-shrinkage 3`) and fits the means before freeing σ, so a learned-sigma fit costs `2 × --passes`. Set both to 0 for the unregularized fit. Its two modes are renamed: `--fixed` is `--fixed-sigma`, and the library's `distribution` setting (`gaussian` / `fixed-normal`) is `mode` (`learned-sigma` / `fixed-sigma`). Model state saved by earlier versions lacks the two settings and no longer loads.
 
 **Changed defaults**

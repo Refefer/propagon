@@ -473,3 +473,25 @@ def test_es_rum_search_sizes_are_configurable_and_validated():
         with pytest.raises(pg.InvalidInputError):
             pg.EsRum(**kw).fit(d)
 
+
+def test_es_rum_distributions_and_objectives():
+    d = pg.PairwiseDataset()
+    for _ in range(4):
+        d.push("a", "b")
+        d.push("b", "c")
+    d.push("b", "a")
+    d.push("c", "b")
+
+    fits = {}
+    for distribution in ("gaussian", "logistic", "laplace", "gumbel"):
+        for objective in ("log-likelihood", "brier"):
+            m = pg.EsRum(distribution=distribution, objective=objective, passes=20).fit(d)
+            assert [n for n, _ in m.sorted_scores()] == ["a", "b", "c"]
+            fits[distribution, objective] = m.scores()
+    # The settings are real inputs: each combination is a different fit.
+    assert len({tuple(sorted(s.items())) for s in fits.values()}) == len(fits)
+
+    for kw in ({"distribution": "cauchy"}, {"objective": "accuracy"}):
+        with pytest.raises(pg.InvalidInputError):
+            pg.EsRum(**kw)
+

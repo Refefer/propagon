@@ -252,6 +252,12 @@ fn es_rum_build(p: EsRumParams) -> Result<EsRum, Error> {
     if let Some(s) = p.mode {
         a.mode = unit_enum(&s, "mode")?;
     }
+    if let Some(s) = p.distribution {
+        a.distribution = unit_enum(&s, "distribution")?;
+    }
+    if let Some(s) = p.objective {
+        a.objective = unit_enum(&s, "objective")?;
+    }
     if let Some(population) = p.population {
         a.population = rum_population(population);
     }
