@@ -507,6 +507,10 @@ def test_es_rum_natural_search():
     natural = pg.EsRum(search="natural", passes=30).fit(d)
     assert [n for n, _ in natural.sorted_scores()] == ["a", "b", "c"]
     assert natural.scores() != pg.EsRum(passes=30).fit(d).scores()
+
+    adam = pg.EsRum(search="natural-adam", passes=30).fit(d)
+    assert [n for n, _ in adam.sorted_scores()] == ["a", "b", "c"]
+    assert adam.scores() != natural.scores()
     with pytest.raises(pg.InvalidInputError):
         pg.EsRum(search="natural", individual_candidates=1, individual_blend=1).fit(d)
 
