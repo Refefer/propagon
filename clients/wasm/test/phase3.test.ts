@@ -66,6 +66,7 @@ describe("phase-3 pairwise coverage", () => {
       "es-rum with gumbel noise and a brier objective",
       (d) => pairwise.fitEsRum({ distribution: "gumbel", objective: "brier", passes: 10 }, d),
     ],
+    ["es-rum with the natural search", (d) => pairwise.fitEsRum({ search: "natural", passes: 10 }, d)],
     [
       "es-rum with fixed search sizes",
       (d) =>

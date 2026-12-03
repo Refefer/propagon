@@ -491,7 +491,22 @@ def test_es_rum_distributions_and_objectives():
     # The settings are real inputs: each combination is a different fit.
     assert len({tuple(sorted(s.items())) for s in fits.values()}) == len(fits)
 
-    for kw in ({"distribution": "cauchy"}, {"objective": "accuracy"}):
+    for kw in ({"distribution": "cauchy"}, {"objective": "accuracy"}, {"search": "cma"}):
         with pytest.raises(pg.InvalidInputError):
             pg.EsRum(**kw)
+
+
+def test_es_rum_natural_search():
+    d = pg.PairwiseDataset()
+    for _ in range(4):
+        d.push("a", "b")
+        d.push("b", "c")
+    d.push("b", "a")
+    d.push("c", "b")
+
+    natural = pg.EsRum(search="natural", passes=30).fit(d)
+    assert [n for n, _ in natural.sorted_scores()] == ["a", "b", "c"]
+    assert natural.scores() != pg.EsRum(passes=30).fit(d).scores()
+    with pytest.raises(pg.InvalidInputError):
+        pg.EsRum(search="natural", individual_candidates=1, individual_blend=1).fit(d)
 

@@ -4,8 +4,10 @@
 //! Each entity gets a `(μ, σ)` pair — the mean and spread of its utility
 //! distribution — so an entity can be "good but erratic". Fitting is
 //! gradient-free: perturbed parameter sets are scored against the observed
-//! pairwise records and blended back (v1's two-level ES: per-entity fine
-//! tuning plus population-level steps).
+//! pairwise records and blended back. [`RumSearch`] picks the strategy:
+//! v1's elitist two-level ES (per-entity fine tuning plus population-level
+//! steps), or a natural evolution strategy that keeps a search distribution
+//! per entity and adapts its step sizes from the samples.
 //!
 //! The search only ever asks two things of the model, and both are
 //! pluggable: [`RumDistribution`] answers "how likely is `i` to beat `j`",
@@ -30,8 +32,11 @@
 //! pin the scale the likelihood leaves free, at a typical σ of 1.
 //!
 //! Gotchas: the search is stochastic and runs exactly `passes` passes per
-//! stage — there is no fixed point to stop on, and the pass count also sets
-//! how fast the perturbation scale cools. With `virtual_games = 0` an
+//! stage — there is no fixed point to stop on, and for the elitist search
+//! the pass count also sets how fast the perturbation scale cools. Both
+//! searches update every entity against the previous pass's neighbours, so
+//! a pass can make the total worse; the elitist search rejects such a pass,
+//! the natural one keeps going and reports the best centre it visited. With `virtual_games = 0` an
 //! undefeated or winless entity has no finite likelihood optimum and only
 //! the weak `gamma` penalty bounds its μ; with `sigma_shrinkage = 0` too,
 //! `gamma` drives the common scale toward the σ floor.
@@ -198,6 +203,25 @@ impl RumObjective {
     }
 }
 
+/// The evolution strategy that searches for each entity's `(μ, σ)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RumSearch {
+    /// v1's elitist strategy: each entity blends the best few of its
+    /// perturbations and keeps the result only if its own fitness improves.
+    /// One perturbation scale is shared by all entities and cools on a
+    /// schedule set by `passes`.
+    #[default]
+    Elitist,
+    /// Separable natural evolution strategy, run per entity: each keeps a
+    /// Gaussian search distribution over its parameters, and every pass
+    /// moves that distribution's centre and step sizes along the natural
+    /// gradient estimated from rank-weighted samples. Step sizes adapt per
+    /// entity and per parameter, so `alpha` is only the starting step;
+    /// `individual_blend` and `population` are not used.
+    Natural,
+}
+
 /// How many whole-policy candidates the population step tries per pass, and
 /// how many of the best it blends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,18 +264,22 @@ pub struct EsRum {
     /// defaults were tuned for the log-likelihood; the Brier score is on a
     /// smaller scale, so the same settings regularize it more strongly.
     pub objective: RumObjective,
+    /// Which evolution strategy runs the search.
+    pub search: RumSearch,
     /// ES passes per search stage. A fixed-sigma fit is one stage; a
     /// learned-sigma fit runs two (means with σ pinned, then means and σ
     /// together), so it costs `2 · passes`.
     pub passes: usize,
-    /// Initial perturbation scale (decays on stagnation).
+    /// Initial perturbation scale. The elitist search cools it on
+    /// stagnation; the natural search adapts it per entity.
     pub alpha: f64,
     /// Perturbations of its own `(μ, σ)` each entity tries per pass.
     pub individual_candidates: usize,
     /// How many of an entity's best perturbations are blended into its
-    /// next `(μ, σ)`.
+    /// next `(μ, σ)` (elitist search only).
     pub individual_blend: usize,
-    /// Size of the population step that runs when per-entity tuning stalls.
+    /// Size of the population step that runs when per-entity tuning stalls
+    /// (elitist search only).
     pub population: RumPopulation,
     /// Penalty weight on each entity's `sqrt(μ² + σ²)`, added to its
     /// negative log-likelihood.
@@ -279,6 +307,7 @@ impl Default for EsRum {
             mode: RumMode::default(),
             distribution: RumDistribution::default(),
             objective: RumObjective::default(),
+            search: RumSearch::default(),
             passes: 100,
             alpha: 1.0,
             individual_candidates: 20,
@@ -340,6 +369,19 @@ impl EsRum {
                     "es-rum {name} step must blend between 1 and all of its candidates, \
                      got {blend} of {candidates}"
                 )));
+            }
+        }
+
+        match self.search {
+            RumSearch::Elitist => {}
+            // One sample cannot be ranked against anything.
+            RumSearch::Natural => {
+                if self.individual_candidates < 2 {
+                    return Err(Error::InvalidInput(format!(
+                        "es-rum natural search needs at least 2 individual candidates, got {}",
+                        self.individual_candidates
+                    )));
+                }
             }
         }
 
@@ -451,6 +493,33 @@ fn decay_weights(k: usize) -> Vec<f64> {
     let s: f64 = w.iter().sum();
     w.iter_mut().for_each(|x| *x /= s);
     w
+}
+
+/// Rank-based fitness shaping for a natural evolution strategy: the weight
+/// of the sample ranked `k`-th best of `n` (best first).
+///
+/// The better half gets `ln(n/2 + 1) − ln(k)`, normalized to sum to 1, and
+/// the rest nothing; `1/n` is then subtracted from all so the weights sum
+/// to 0. Using ranks instead of raw fitness makes the update indifferent to
+/// the objective's scale and to a single enormous loss.
+fn natural_utilities(n: usize) -> Vec<f64> {
+    let top = (n as f64 / 2.0 + 1.0).ln();
+    let raw: Vec<f64> = (1..=n)
+        .map(|rank| (top - (rank as f64).ln()).max(0.0))
+        .collect();
+    let total: f64 = raw.iter().sum();
+
+    raw.into_iter()
+        .map(|u| u / total - 1.0 / n as f64)
+        .collect()
+}
+
+/// One entity's Gaussian search distribution in the natural search: where
+/// it is centred in `(μ, σ)` and how far it samples along each.
+#[derive(Clone, Copy)]
+struct SearchDistribution {
+    centre: [f64; 2],
+    step: [f64; 2],
 }
 
 /// One stage of the evolution-strategy search over a comparison graph.
@@ -606,11 +675,141 @@ impl Search<'_> {
         }
     }
 
-    /// Runs `passes` passes from `policy` and returns the best policy
-    /// found, with every σ resolved to the spread it stands for. Each pass tunes entities one by one and, when that fails to
-    /// improve the total, tries a population-level step (v1's gating); a
-    /// phase that fails cools its own perturbation scale.
-    fn run(&self, mut policy: Vec<[f64; 2]>, progress: &dyn Progress, done: u64) -> Vec<[f64; 2]> {
+    /// How many of `(μ, σ)` this stage searches: σ is only a free parameter
+    /// once the variances are released.
+    fn dimensions(&self) -> usize {
+        match (self.stage, self.params.mode) {
+            (Stage::Means, _) | (_, RumMode::FixedSigma) => 1,
+            (Stage::Variances, RumMode::LearnedSigma) => 2,
+        }
+    }
+
+    /// One natural-search pass: every entity samples its search
+    /// distribution, ranks the samples by its own fitness against the
+    /// previous centres in `policy`, and moves its centre and step sizes
+    /// along the rank-weighted natural gradient (separable NES).
+    ///
+    /// With samples `x = centre + step·z`, the centre moves by
+    /// `step · Σ u·z` and each step size is multiplied by
+    /// `exp(rate/2 · Σ u·(z² − 1))`: it grows when the good samples lie
+    /// further out than chance, and shrinks when they crowd the centre.
+    fn natural_pass(
+        &self,
+        policy: &[[f64; 2]],
+        search: &mut [SearchDistribution],
+        utilities: &[f64],
+        it: usize,
+    ) {
+        let dims = self.dimensions();
+        // The canonical separable-NES step-size rate for `dims` parameters.
+        let step_rate = (3.0 + (dims as f64).ln()) / (5.0 * (dims as f64).sqrt());
+
+        parallel::par_for_each_mut(search, |idx, dist| {
+            let comps = &self.graph[idx];
+            let seed = stream_seed(self.params.seed, self.stage, Phase::Individual, it, idx);
+            let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+
+            let mut samples: Vec<(f64, [f64; 2])> = (0..utilities.len())
+                .map(|_| {
+                    let mut z = [0.0; 2];
+                    let mut point = dist.centre;
+                    for d in 0..dims {
+                        z[d] = rand_distr::StandardNormal.sample(&mut rng);
+                        point[d] += dist.step[d] * z[d];
+                    }
+                    (self.score(&point, comps, policy), z)
+                })
+                .collect();
+            samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+            for d in 0..dims {
+                let (mut shift, mut spread) = (0.0, 0.0);
+                for (u, (_, z)) in utilities.iter().zip(samples.iter()) {
+                    shift += u * z[d];
+                    spread += u * (z[d] * z[d] - 1.0);
+                }
+                dist.centre[d] += dist.step[d] * shift;
+                dist.step[d] *= (0.5 * step_rate * spread).exp();
+            }
+        });
+    }
+
+    /// Runs `passes` natural-search passes from `policy` and returns the
+    /// best set of centres visited. Nothing is rejected along the way — the
+    /// centres follow the estimated gradient even when a pass makes the
+    /// total worse — so the best is tracked separately.
+    fn run_natural(
+        &self,
+        policy: Vec<[f64; 2]>,
+        progress: &dyn Progress,
+        done: u64,
+    ) -> Vec<[f64; 2]> {
+        let p = self.params;
+        let utilities = natural_utilities(p.individual_candidates);
+        let mut search: Vec<SearchDistribution> = policy
+            .iter()
+            .map(|centre| SearchDistribution {
+                centre: *centre,
+                step: [p.alpha; 2],
+            })
+            .collect();
+
+        let mut best_loss = self.score_all(&policy);
+        let mut best = policy.clone();
+        let mut current = policy;
+
+        for it in 0..p.passes {
+            self.natural_pass(&current, &mut search, &utilities, it);
+            for (slot, dist) in current.iter_mut().zip(search.iter()) {
+                *slot = dist.centre;
+            }
+
+            let loss = self.score_all(&current);
+            if loss < best_loss {
+                best_loss = loss;
+                best.clone_from(&current);
+            }
+
+            let mean_step =
+                search.iter().map(|d| d.step[0]).sum::<f64>() / search.len().max(1) as f64;
+            progress.update(done + it as u64 + 1);
+            progress.message(&format!(
+                "best {best_loss:0.5}, now {loss:0.5}, mean μ step {mean_step:0.3}"
+            ));
+        }
+
+        best
+    }
+
+    /// Runs one stage from `policy` with the configured search and returns
+    /// the best policy found, with every σ resolved to the spread it stands
+    /// for.
+    fn run(&self, policy: Vec<[f64; 2]>, progress: &dyn Progress, done: u64) -> Vec<[f64; 2]> {
+        let mut policy = match self.params.search {
+            RumSearch::Elitist => self.run_elitist(policy, progress, done),
+            RumSearch::Natural => self.run_natural(policy, progress, done),
+        };
+
+        // The stored σ only means something through `sigma`: a pinned stage
+        // lets it drift unobserved, and the next stage must not start from
+        // that drift.
+        for entry in &mut policy {
+            entry[1] = self.sigma(entry[1]);
+        }
+
+        policy
+    }
+
+    /// Runs `passes` elitist passes from `policy` and returns the best
+    /// policy found. Each pass tunes entities one by one and, when that
+    /// fails to improve the total, tries a population-level step (v1's
+    /// gating); a phase that fails cools its own perturbation scale.
+    fn run_elitist(
+        &self,
+        mut policy: Vec<[f64; 2]>,
+        progress: &dyn Progress,
+        done: u64,
+    ) -> Vec<[f64; 2]> {
         let p = self.params;
         let (n_gradients, n_children) = p.population.sizes(self.graph.len());
         let weights = decay_weights(n_children);
@@ -658,13 +857,6 @@ impl Search<'_> {
             progress.message(&format!(
                 "best {last_loss:0.5}, σ_ind {sigma_indiv:0.3}, σ_grp {sigma_group:0.3}"
             ));
-        }
-
-        // The stored σ only means something through `sigma`: a pinned stage
-        // lets it drift unobserved, and the next stage must not start from
-        // that drift.
-        for entry in &mut policy {
-            entry[1] = self.sigma(entry[1]);
         }
 
         policy
@@ -1237,6 +1429,109 @@ mod tests {
             let want = tm[hi] - tm[lo];
             assert!((got - want).abs() < 0.02, "{hi}-{lo}: {got} vs {want}");
         }
+    }
+
+    /// Shaping weights sum to zero, favour the best, and give the worse half
+    /// the same (negative) weight. For 4 samples the raw weights are
+    /// ln 3 − ln 1 and ln 3 − ln 2 over their sum ln 4.5, less 1/4 each.
+    #[test]
+    fn natural_utilities_match_hand_values() {
+        let u = natural_utilities(4);
+        let total = 4.5f64.ln();
+        let want = [
+            3f64.ln() / total - 0.25,
+            1.5f64.ln() / total - 0.25,
+            -0.25,
+            -0.25,
+        ];
+        for (got, want) in u.iter().zip(want) {
+            assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+        }
+
+        for n in [2, 5, 20, 51] {
+            let u = natural_utilities(n);
+            assert!(u.iter().sum::<f64>().abs() < 1e-12);
+            assert!(u.windows(2).all(|w| w[0] >= w[1]));
+        }
+    }
+
+    /// The natural search reaches the same optimum as the elitist one: with
+    /// variances pinned and no regularization, the Thurstone-Mosteller
+    /// maximum-likelihood gaps (on the doubled scale).
+    #[test]
+    fn natural_search_finds_the_thurstone_mle() {
+        use crate::algos::thurstone::ThurstoneMosteller;
+
+        let d = data();
+        let es = EsRum {
+            mode: RumMode::FixedSigma,
+            search: RumSearch::Natural,
+            ..unregularized()
+        }
+        .fit(&d)
+        .unwrap();
+        let tm = ThurstoneMosteller::default().fit(&d).unwrap();
+
+        let es: HashMap<&str, f64> = es.scores().collect();
+        let tm: HashMap<&str, f64> = tm.scores().collect();
+        for (hi, lo) in [("a", "b"), ("b", "c")] {
+            let got = (es[hi] - es[lo]) / 2.0;
+            let want = tm[hi] - tm[lo];
+            assert!((got - want).abs() < 0.02, "{hi}-{lo}: {got} vs {want}");
+        }
+    }
+
+    /// The natural search is seed-deterministic, learns a σ per entity, and
+    /// is a different fit from the elitist one.
+    #[test]
+    fn natural_search_is_deterministic_and_learns_sigma() {
+        let algo = EsRum {
+            search: RumSearch::Natural,
+            passes: 30,
+            ..Default::default()
+        };
+        let m1 = algo.fit(&data()).unwrap();
+        let m2 = algo.fit(&data()).unwrap();
+        let rows = |m: &EsRumModel| -> Vec<(f64, f64)> {
+            m.distributions()
+                .map(|(_, mu, sigma)| (mu, sigma))
+                .collect()
+        };
+        assert_eq!(rows(&m1), rows(&m2));
+
+        let order: Vec<&str> = m1.sorted_scores().iter().map(|e| e.0).collect();
+        assert_eq!(order, vec!["a", "b", "c"]);
+        assert!(
+            rows(&m1)
+                .iter()
+                .any(|(_, sigma)| (sigma - 1.0).abs() > 1e-6)
+        );
+
+        let elitist = EsRum {
+            search: RumSearch::Elitist,
+            ..algo
+        }
+        .fit(&data())
+        .unwrap();
+        assert_ne!(rows(&m1), rows(&elitist));
+    }
+
+    /// A single sample cannot be ranked, so the natural search refuses it;
+    /// the elitist search accepts one candidate.
+    #[test]
+    fn natural_search_needs_two_candidates() {
+        let one = EsRum {
+            individual_candidates: 1,
+            individual_blend: 1,
+            ..Default::default()
+        };
+        assert!(one.fit(&data()).is_ok());
+
+        let natural = EsRum {
+            search: RumSearch::Natural,
+            ..one
+        };
+        assert!(matches!(natural.fit(&data()), Err(Error::InvalidInput(_))));
     }
 
     /// Every perturbation stream in a fit is distinct: neighbouring
