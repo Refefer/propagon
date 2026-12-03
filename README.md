@@ -3057,7 +3057,8 @@ Two groups are deliberately different. Sampling and search methods have no fixed
 - Bradley-Terry (MM, Generalized, Team) and Plackett-Luce stop on relative strength change, so large fits run further than before. Entities left without games after stripping are kept (as winless, or as a ranked group of one) rather than dropped.
 - Thurstone-Mosteller, Whole-History Rating, SerialRank, Team Bradley-Terry with unequal sides, Blade-Chest and the Kelly portfolio now reach the optimum they previously missed.
 - Luce Spectral Ranking and Keener no longer oscillate on bipartite schedules.
-- Glicko-2 widens the rating deviation of players who sit a period out.
+- Glicko-2 widens the rating deviation of players who sit a period out, up to the deviation of an unseen player (`--rd`).
+- Glicko-2's volatility update is corrected (the equation was missing a square in its denominator, which over-reacted to surprising results and could fail outright on long histories). Volatilities, and through them ratings and deviations, differ slightly from earlier output.
 - BiRank's `alpha` and `beta` now have their documented effect (the defaults of 1.0 are unchanged).
 - The linear opinion pool under `skip` averages each outcome over the sources that quote it.
 - Footrule aggregation scales partial ballots over the full consensus length.

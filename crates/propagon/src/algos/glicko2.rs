@@ -10,7 +10,10 @@
 //! This is the flagship incremental algorithm (PRD FR-5): state lives in the
 //! owned [`Glicko2Model`]; `update` never replays history. An entity the
 //! model already knows that sits a period out has its RD widened by its
-//! volatility, so every period in a batch — and every `update` call, which
+//! volatility (up to the deviation of an unseen entity, as Glicko-1 caps
+//! it; without a ceiling, years of daily periods grow it without bound and
+//! one result then swings the rating and volatility wildly), so every
+//! period in a batch — and every `update` call, which
 //! is at least one period — ages the idle entities. Ties take the
 //! native `S = ½` path; margins are ignored; a game's repeat count scales
 //! its period contribution (the game happened that many times).
@@ -38,7 +41,9 @@ pub struct Glicko2 {
     pub tau: f64,
     /// Rating assigned to unseen entities.
     pub rating: f64,
-    /// Rating deviation assigned to unseen entities.
+    /// Rating deviation assigned to unseen entities. Also the ceiling an
+    /// idle entity's deviation widens to: however long it sits out, it is
+    /// never treated as less known than a newcomer.
     pub rd: f64,
     /// Volatility assigned to unseen entities.
     pub sigma: f64,
@@ -139,7 +144,8 @@ impl Glicko2Model {
     ///
     /// Entities already in the model that play no game this period keep
     /// their rating and volatility but grow more uncertain: `φ' = √(φ² +
-    /// σ²)` (Glickman's step 6 for a player who does not compete).
+    /// σ²)` (Glickman's step 6 for a player who does not compete), capped
+    /// at the deviation of an unseen entity.
     fn update_period(&mut self, games: &[(usize, usize, f64, f64)], tau: f64) -> Result<()> {
         // Accumulate v and Δ contributions per participant.
         let mut dv: HashMap<usize, (f64, f64)> = HashMap::new();
@@ -180,9 +186,13 @@ impl Glicko2Model {
             };
         }
 
+        let ceiling = self.params.rd;
         for (player, _) in self.players.iter_mut().zip(idle).filter(|(_, idle)| *idle) {
             let sigma_display = player.sigma * SCALE;
-            player.rd = (player.rd * player.rd + sigma_display * sigma_display).sqrt();
+            let widened = (player.rd * player.rd + sigma_display * sigma_display).sqrt();
+            // An entity already less certain than a newcomer (seeded that
+            // way) is left as it is rather than pulled in.
+            player.rd = widened.min(player.rd.max(ceiling));
         }
 
         Ok(())
@@ -314,9 +324,9 @@ fn compute_volatility(phi: f64, sigma: f64, delta: f64, v: f64, tau: f64) -> Res
 
     let f = |x: f64| -> f64 {
         let ex = x.exp();
+        let spread = phi * phi + v + ex;
         let num = ex * (delta * delta - phi * phi - v - ex);
-        let den = 2.0 * (phi * phi + v + ex);
-        num / den - (x - a) / tau2
+        num / (2.0 * spread * spread) - (x - a) / tau2
     };
 
     let mut lo = a;
@@ -417,10 +427,66 @@ mod tests {
         let p1 = model.players().find(|(n, _)| *n == "1").unwrap().1;
         assert!((p1.r - 1464.06).abs() < 0.01, "r = {}", p1.r);
         assert!((p1.rd - 151.52).abs() < 0.01, "rd = {}", p1.rd);
-        assert!((p1.sigma - 0.05999).abs() < 0.01, "sigma = {}", p1.sigma);
+        // Glickman reports σ′ = 0.05999; to more digits it is 0.0599960.
+        // A loose tolerance here once hid a wrong volatility equation.
+        assert!((p1.sigma - 0.059_996).abs() < 1e-6, "sigma = {}", p1.sigma);
     }
 
     /// Ported v1 `test_small_tau`.
+    /// The volatility equation, checked at its root rather than through
+    /// the solver: with Glickman's `f(x) = eˣ(Δ² − φ² − v − eˣ) /
+    /// (2(φ² + v + eˣ)²) − (x − ln σ²)/τ²`, the returned σ′ must make
+    /// `f(ln σ′²)` vanish. The inputs make the first term matter (a large
+    /// surprise Δ), which is where a wrong denominator shows.
+    #[test]
+    fn volatility_solves_glickmans_equation() {
+        let (phi, sigma, delta, v, tau) = (1.2_f64, 0.06_f64, 3.0_f64, 0.8_f64, 0.5_f64);
+        let solved = compute_volatility(phi, sigma, delta, v, tau).unwrap();
+
+        let x = (solved * solved).ln();
+        let ex = x.exp();
+        let spread = phi * phi + v + ex;
+        let residual = ex * (delta * delta - phi * phi - v - ex) / (2.0 * spread * spread)
+            - (x - (sigma * sigma).ln()) / (tau * tau);
+        assert!(
+            residual.abs() < 1e-6,
+            "residual {residual} at σ′ = {solved}"
+        );
+        assert!(solved > sigma && solved < 0.07, "σ′ = {solved}");
+    }
+
+    /// However many periods an entity sits out, its deviation stops at a
+    /// newcomer's, and an entity seeded above that is not pulled in.
+    #[test]
+    fn idle_deviation_stops_at_a_newcomers() {
+        let algo = Glicko2::default();
+        let mut model = algo.init();
+        model.set_player(
+            "wide",
+            PlayerState {
+                r: 1500.0,
+                rd: 500.0,
+                sigma: 0.06,
+            },
+        );
+
+        let mut d = GamesDataset::new();
+        d.push_pair("a", "b", 1.0).unwrap();
+        for _ in 0..5000 {
+            d.new_period();
+            d.push_pair("c", "d", 1.0).unwrap();
+        }
+        algo.update(&mut model, &d).unwrap();
+
+        let players: HashMap<&str, &PlayerState> = model.players().collect();
+        assert!(
+            (players["a"].rd - 350.0).abs() < 1e-9,
+            "{}",
+            players["a"].rd
+        );
+        assert_eq!(players["wide"].rd, 500.0);
+    }
+
     #[test]
     fn small_tau_keeps_volatility_bounded() {
         let algo = Glicko2::default();
