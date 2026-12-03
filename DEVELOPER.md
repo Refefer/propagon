@@ -281,7 +281,7 @@ propagon/
 │  │  │  ├─ parallel.rs        # rayon shim (sequential under --no-default-features)
 │  │  │  ├─ progress.rs        # Progress trait (core never prints)
 │  │  │  └─ mathx.rs           # normal pdf/CDF/quantile approximations
-│  │  └─ tests/                # parity.rs, state.rs, reference.rs
+│  │  └─ tests/                # parity.rs, state.rs, reference.rs, convergence.rs
 │  └─ propagon-cli/            # bin "propagon": clap wiring, file parsing, emitters
 │     └─ tests/golden.rs + golden/   # captured v1 outputs + harness
 ├─ docs/                       # algorithms survey, PRD
@@ -411,6 +411,13 @@ Four layers, by what they catch:
   Beta-posterior arithmetic, and brute-force oracles (Kemeny over all orderings
   at ≥95% of optimum; MC4 against a dense stationary solve; Katz against a dense
   linear solve). I-LSR is cross-checked against the exact Plackett-Luce MLE.
+- **`tests/convergence.rs`** — datasets whose optimum is known exactly, to
+  catch a fitter that stops early or settles on the wrong point: noise-free
+  records on a ring, a star, a complete design and a 2:1 chain (the true
+  strengths are the maximum-likelihood fit), and records with no finite
+  optimum. Tests marked `#[ignore]`
+  there are known failures kept as executable bug reports; run them with
+  `cargo test --test convergence -- --ignored`.
 - **`tests/parity.rs` + CLI `tests/golden.rs`** — numeric regression against
   outputs captured from the last v1 build (`scripts/capture_golden.sh` documents
   exactly how). Tier T = per-entity tolerance; tier S = rank correlation ≥ 0.95
