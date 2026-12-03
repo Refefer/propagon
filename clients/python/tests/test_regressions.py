@@ -483,7 +483,7 @@ def test_es_rum_distributions_and_objectives():
     d.push("c", "b")
 
     fits = {}
-    for distribution in ("gaussian", "logistic", "laplace", "gumbel"):
+    for distribution in ("gaussian", "logistic", "laplace", "gumbel", "empirical"):
         for objective in ("log-likelihood", "brier"):
             m = pg.EsRum(distribution=distribution, objective=objective, passes=20).fit(d)
             assert [n for n, _ in m.sorted_scores()] == ["a", "b", "c"]
