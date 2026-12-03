@@ -436,9 +436,12 @@ fn tournament_cmd() -> Command {
                 .arg(
                     Arg::new("distribution")
                         .long("distribution")
-                        .value_parser(["gaussian", "logistic", "laplace", "gumbel"])
+                        .value_parser(["gaussian", "logistic", "laplace", "gumbel", "empirical"])
                         .default_value("gaussian")
-                        .help("Shape of the utility noise"),
+                        .help(
+                            "Shape of the utility noise; empirical learns ten sample \
+                             points per entity instead of a family",
+                        ),
                 )
                 .arg(
                     Arg::new("objective")
@@ -2068,6 +2071,7 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
                 "logistic" => RumDistribution::Logistic,
                 "laplace" => RumDistribution::Laplace,
                 "gumbel" => RumDistribution::Gumbel,
+                "empirical" => RumDistribution::Empirical,
                 _ => RumDistribution::Gaussian,
             };
             es.objective = match choice(sm, "objective", "log-likelihood") {

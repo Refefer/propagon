@@ -790,8 +790,9 @@ interface pairwise {
     }
 
     /// `mode`: "learned-sigma" (a σ per entity) or "fixed-sigma" (every σ
-    /// pinned to 1). `distribution`: "gaussian", "logistic", "laplace" or
-    /// "gumbel". `objective`: "log-likelihood" or "brier". `search`:
+    /// pinned to 1). `distribution`: "gaussian", "logistic", "laplace",
+    /// "gumbel" or "empirical" (ten learned sample points per entity).
+    /// `objective`: "log-likelihood" or "brier". `search`:
     /// "elitist", "natural" (a per-entity natural evolution strategy) or
     /// "natural-adam" (the same with Adam on the centre update).
     record es-rum-params {

@@ -239,7 +239,9 @@ custom_batch!(
 model_class!(EsRumModel, "EsRumModel", propagon::algos::EsRumModel);
 custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
     /// Configure ES-RUM. `mode` is "learned-sigma" or "fixed-sigma";
-    /// `distribution` is "gaussian", "logistic", "laplace" or "gumbel";
+    /// `distribution` is "gaussian", "logistic", "laplace", "gumbel" or
+    /// "empirical" (ten learned sample points per entity, reported in the
+    /// saved state as `atoms`);
     /// `objective` is "log-likelihood" or "brier"; `search` is "elitist",
     /// "natural" or "natural-adam"; `population` is a `RumPopulation` (auto or fixed).
     #[new]
@@ -268,7 +270,11 @@ custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
         }
         if let Some(s) = distribution {
             p.distribution =
-                unit_enum(&s, "distribution", "gaussian, logistic, laplace, gumbel")?;
+                unit_enum(
+                &s,
+                "distribution",
+                "gaussian, logistic, laplace, gumbel, empirical",
+            )?;
         }
         if let Some(s) = objective {
             p.objective = unit_enum(&s, "objective", "log-likelihood, brier")?;

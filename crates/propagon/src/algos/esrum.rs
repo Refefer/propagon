@@ -21,6 +21,13 @@
 //! `σ_i + σ_j`, not the `sqrt(σ_i² + σ_j²)` of independent Gaussians; the
 //! other families use the exact probability for independent utilities.
 //!
+//! The empirical family drops the family altogether: an entity is ten
+//! sample points of its own utility, and those points are the parameters.
+//! It is the one family here that can fit a cycle, though three independent
+//! utilities cannot all beat the next more than about 62% of the time, and
+//! it costs about a hundred Gaussian fits (every pairing of sample points
+//! is scored).
+//!
 //! Identifiability caveat (v1-documented): the model is identified only up to
 //! location/scale; outputs are normalized and meaningful **relatively**.
 //!
@@ -73,9 +80,21 @@ pub enum RumMode {
 /// The cost of such a fit grows in proportion.
 const QUADRATURE_NODES: usize = 32;
 
-/// The shape of each entity's utility noise. Every family is standardized
-/// to mean 0 and standard deviation 1, so `μ` is always the mean utility
-/// and `σ` its standard deviation.
+/// Sample points per entity in the empirical family.
+const ATOMS: usize = 10;
+
+/// Parameter slots per entity. The empirical family uses all of them — a
+/// location and one offset per sample point; the parametric families use
+/// the first two, μ and σ.
+const SLOTS: usize = ATOMS + 1;
+
+/// One entity's parameters, either as searched ("raw") or as the model
+/// reads them ("resolved"); see [`Search::resolve`] for the two layouts.
+type Params = [f64; SLOTS];
+
+/// The shape of each entity's utility noise. The parametric families are
+/// standardized to mean 0 and standard deviation 1, so `μ` is always the
+/// mean utility and `σ` its standard deviation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RumDistribution {
@@ -90,9 +109,130 @@ pub enum RumDistribution {
     /// Gumbel noise: right-skewed, for entities whose best days are further
     /// above their mean than their worst days are below it.
     Gumbel,
+    /// No family at all: each entity's utility is one of ten sample points
+    /// of its own, drawn with equal chance and slightly blurred, and the
+    /// points themselves are what the search moves. `i` beats `j` as often
+    /// as a draw from `i`'s points beats a draw from `j`'s. The shape —
+    /// skew, two modes, a long tail — is whatever the record supports, and
+    /// unlike any parametric family it can express cycles (`a` usually
+    /// beats `b`, `b` beats `c`, `c` beats `a`). In fixed-sigma mode the
+    /// points keep a normal shape and only shift together.
+    Empirical,
 }
 
 impl RumDistribution {
+    /// Standard deviation of the blur on each sample point of the empirical
+    /// family. Without it the win probability would move in steps of
+    /// 1/`ATOMS`² and the search would see plateaus; it also sets the
+    /// family's scale, as σ = 1 does for the others.
+    const ATOM_BLUR: f64 = 0.5;
+
+    /// Scale of the logistic curve that decides one sample point against
+    /// another: the logistic whose standard deviation is that of the
+    /// difference of two blurs, `√2 · ATOM_BLUR`.
+    const DUEL_SCALE: f64 = Self::ATOM_BLUR * std::f64::consts::SQRT_2 * 0.551_328_895_421_792_1;
+
+    /// How this family turns two entities' parameters into a win rate.
+    fn link(self) -> Link {
+        match self {
+            RumDistribution::Gaussian => Link::Closed,
+            RumDistribution::Logistic => Link::Quadrature(Shape::Logistic),
+            RumDistribution::Laplace => Link::Quadrature(Shape::Laplace),
+            RumDistribution::Gumbel => Link::Quadrature(Shape::Gumbel),
+            RumDistribution::Empirical => Link::Atoms,
+        }
+    }
+
+    /// Quadrature nodes of the family, or none for one that needs none.
+    fn nodes(self) -> Vec<f64> {
+        match self.link() {
+            Link::Closed | Link::Atoms => Vec::new(),
+            Link::Quadrature(shape) => shape.nodes(),
+        }
+    }
+
+    /// Sample-point offsets of the empirical family's starting shape: ten
+    /// equal-probability normal quantiles, scaled so that with the blur the
+    /// spread is exactly 1 — the counterpart of σ = 1.
+    fn reference_offsets() -> [f64; ATOMS] {
+        let mut offsets = [0.0; ATOMS];
+        for (k, slot) in offsets.iter_mut().enumerate() {
+            *slot = mathx::norm_ppf((k as f64 + 0.5) / ATOMS as f64);
+        }
+
+        let variance = offsets.iter().map(|q| q * q).sum::<f64>() / ATOMS as f64;
+        let scale = ((1.0 - Self::ATOM_BLUR * Self::ATOM_BLUR) / variance).sqrt();
+        offsets.iter_mut().for_each(|q| *q *= scale);
+        offsets
+    }
+
+    /// Probability that an entity with resolved parameters `a` beats one
+    /// with `b` (layouts as [`Search::resolve`] produces them).
+    ///
+    /// Closed-form for the Gaussian. The quadrature families are integrated
+    /// from both sides and averaged, so that `P(a beats b) + P(b beats a)`
+    /// is exactly 1 despite the quadrature error — each pair is scored from
+    /// both entities' records and the two must agree. The empirical family
+    /// averages the logistic duel over every pairing of sample points,
+    /// which is complementary by construction.
+    fn win_probability(self, nodes: &[f64], a: &Params, b: &Params) -> f64 {
+        match self.link() {
+            Link::Closed => mathx::norm_cdf((a[0] - b[0]) / (a[1] + b[1])),
+            Link::Quadrature(shape) => {
+                let (a, b) = ((a[0], a[1]), (b[0], b[1]));
+                0.5 * (shape.one_sided(nodes, a, b) + 1.0 - shape.one_sided(nodes, b, a))
+            }
+            Link::Atoms => {
+                let wins: f64 = a[..ATOMS]
+                    .iter()
+                    .map(|x| {
+                        b[..ATOMS]
+                            .iter()
+                            .map(|y| 1.0 / (1.0 + ((y - x) / Self::DUEL_SCALE).exp()))
+                            .sum::<f64>()
+                    })
+                    .sum();
+                wins / (ATOMS * ATOMS) as f64
+            }
+        }
+    }
+
+    /// Mean and standard deviation of the utility that resolved parameters
+    /// `p` describe.
+    fn moments(self, p: &Params) -> (f64, f64) {
+        match self.link() {
+            Link::Closed | Link::Quadrature(_) => (p[0], p[1]),
+            Link::Atoms => {
+                let atoms = &p[..ATOMS];
+                let mean = atoms.iter().sum::<f64>() / ATOMS as f64;
+                let variance =
+                    atoms.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / ATOMS as f64;
+                (mean, (variance + Self::ATOM_BLUR * Self::ATOM_BLUR).sqrt())
+            }
+        }
+    }
+}
+
+/// The three ways a family yields a win rate.
+#[derive(Clone, Copy)]
+enum Link {
+    /// The Gaussian's closed form.
+    Closed,
+    /// Numerical integration over a standardized shape.
+    Quadrature(Shape),
+    /// Pairings of the empirical family's sample points.
+    Atoms,
+}
+
+/// A standardized noise shape with no closed-form win probability.
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    Logistic,
+    Laplace,
+    Gumbel,
+}
+
+impl Shape {
     /// Scale that gives the standard logistic unit variance.
     const LOGISTIC_SCALE: f64 = 0.551_328_895_421_792_1;
     /// Scale that gives the standard Laplace unit variance.
@@ -103,48 +243,39 @@ impl RumDistribution {
     /// the family is centred on its mean.
     const EULER_GAMMA: f64 = 0.577_215_664_901_532_9;
 
-    /// CDF of the standardized family at `x`.
+    /// CDF of the standardized shape at `x`.
     fn cdf(self, x: f64) -> f64 {
         match self {
-            RumDistribution::Gaussian => mathx::norm_cdf(x),
-            RumDistribution::Logistic => 1.0 / (1.0 + (-x / Self::LOGISTIC_SCALE).exp()),
-            RumDistribution::Laplace => {
+            Shape::Logistic => 1.0 / (1.0 + (-x / Self::LOGISTIC_SCALE).exp()),
+            Shape::Laplace => {
                 let tail = 0.5 * (-x.abs() / Self::LAPLACE_SCALE).exp();
                 if x < 0.0 { tail } else { 1.0 - tail }
             }
-            RumDistribution::Gumbel => {
-                (-(-(x / Self::GUMBEL_SCALE + Self::EULER_GAMMA)).exp()).exp()
-            }
+            Shape::Gumbel => (-(-(x / Self::GUMBEL_SCALE + Self::EULER_GAMMA)).exp()).exp(),
         }
     }
 
-    /// Quantile of the standardized family at probability `p ∈ (0, 1)`.
+    /// Quantile of the standardized shape at probability `p ∈ (0, 1)`.
     fn quantile(self, p: f64) -> f64 {
         match self {
-            RumDistribution::Gaussian => mathx::norm_ppf(p),
-            RumDistribution::Logistic => Self::LOGISTIC_SCALE * (p / (1.0 - p)).ln(),
-            RumDistribution::Laplace => {
+            Shape::Logistic => Self::LOGISTIC_SCALE * (p / (1.0 - p)).ln(),
+            Shape::Laplace => {
                 if p < 0.5 {
                     Self::LAPLACE_SCALE * (2.0 * p).ln()
                 } else {
                     -Self::LAPLACE_SCALE * (2.0 * (1.0 - p)).ln()
                 }
             }
-            RumDistribution::Gumbel => Self::GUMBEL_SCALE * (-(-p.ln()).ln() - Self::EULER_GAMMA),
+            Shape::Gumbel => Self::GUMBEL_SCALE * (-(-p.ln()).ln() - Self::EULER_GAMMA),
         }
     }
 
-    /// Equal-probability quadrature nodes of the standardized family (the
-    /// midpoints of `QUADRATURE_NODES` equal slices of probability), or
-    /// none for a family whose win probability is closed-form.
+    /// Equal-probability quadrature nodes (the midpoints of
+    /// `QUADRATURE_NODES` equal slices of probability).
     fn nodes(self) -> Vec<f64> {
-        match self {
-            RumDistribution::Gaussian => Vec::new(),
-            RumDistribution::Logistic | RumDistribution::Laplace | RumDistribution::Gumbel => (0
-                ..QUADRATURE_NODES)
-                .map(|k| self.quantile((k as f64 + 0.5) / QUADRATURE_NODES as f64))
-                .collect(),
-        }
+        (0..QUADRATURE_NODES)
+            .map(|k| self.quantile((k as f64 + 0.5) / QUADRATURE_NODES as f64))
+            .collect()
     }
 
     /// `P(U_a > U_b)` for independent utilities `U = μ + σ·Z`, averaging
@@ -155,21 +286,6 @@ impl RumDistribution {
             .map(|z| self.cdf((a.0 + a.1 * z - b.0) / b.1))
             .sum();
         sum / nodes.len() as f64
-    }
-
-    /// Probability that an entity at `(μ, σ) = a` beats one at `b`.
-    ///
-    /// Closed-form for the Gaussian. Otherwise integrated numerically from
-    /// both sides and averaged, so that `P(a beats b) + P(b beats a)` is
-    /// exactly 1 despite the quadrature error — each pair is scored from
-    /// both entities' records and the two must agree.
-    fn win_probability(self, nodes: &[f64], a: (f64, f64), b: (f64, f64)) -> f64 {
-        match self {
-            RumDistribution::Gaussian => mathx::norm_cdf((a.0 - b.0) / (a.1 + b.1)),
-            RumDistribution::Logistic | RumDistribution::Laplace | RumDistribution::Gumbel => {
-                0.5 * (self.one_sided(nodes, a, b) + 1.0 - self.one_sided(nodes, b, a))
-            }
-        }
     }
 }
 
@@ -419,9 +535,10 @@ impl EsRum {
             .collect()
     }
 
-    /// Starting point: rank by mean win rate and place μ at normal
-    /// quantiles, with every σ at the common spread of 1.
-    fn initial_policy(&self, graph: &CompGraph) -> Vec<[f64; 2]> {
+    /// Starting point: rank by mean win rate and place the locations at
+    /// normal quantiles, with every entity at the common spread of 1 (σ = 1,
+    /// or the reference sample points).
+    fn initial_policy(&self, graph: &CompGraph) -> Vec<Params> {
         let mut rates: Vec<(usize, f64)> = graph
             .iter()
             .enumerate()
@@ -433,11 +550,42 @@ impl EsRum {
             .collect();
         rates.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
-        let mut policy = vec![[0.0, 1.0]; graph.len()];
+        let mut start = [0.0; SLOTS];
+        match self.distribution.link() {
+            Link::Closed | Link::Quadrature(_) => start[1] = 1.0,
+            Link::Atoms => start[1..].copy_from_slice(&RumDistribution::reference_offsets()),
+        }
+
+        let mut policy = vec![start; graph.len()];
         for (rank, (idx, _)) in rates.into_iter().enumerate() {
             policy[idx][0] = mathx::norm_ppf((rank + 1) as f64 / (policy.len() + 2) as f64);
         }
         policy
+    }
+
+    /// What a fitted entity reports: its mean and spread, and for the
+    /// empirical family its sample points.
+    fn summarize(&self, raw: &Params) -> Fitted {
+        match self.distribution.link() {
+            Link::Closed | Link::Quadrature(_) => Fitted {
+                mu: raw[0],
+                sigma: raw[1],
+                atoms: Vec::new(),
+            },
+            Link::Atoms => {
+                let mut resolved = [0.0; SLOTS];
+                for k in 0..ATOMS {
+                    resolved[k] = raw[0] + raw[k + 1];
+                }
+                let (mu, sigma) = self.distribution.moments(&resolved);
+
+                Fitted {
+                    mu,
+                    sigma,
+                    atoms: resolved[..ATOMS].to_vec(),
+                }
+            }
+        }
     }
 }
 
@@ -527,7 +675,7 @@ enum CentreRule {
     Latest,
     /// Adam: move by the bias-corrected running mean of the estimates over
     /// the root of their running mean square, per parameter.
-    Adam { first: [f64; 2], second: [f64; 2] },
+    Adam { first: Params, second: Params },
 }
 
 impl CentreRule {
@@ -561,12 +709,12 @@ impl CentreRule {
 }
 
 /// One entity's Gaussian search distribution in the natural search: where
-/// it is centred in `(μ, σ)`, how far it samples along each, and how its
-/// centre follows the gradient.
+/// it is centred in its parameters, how far it samples along each, and how
+/// its centre follows the gradient.
 #[derive(Clone, Copy)]
 struct SearchDistribution {
-    centre: [f64; 2],
-    step: [f64; 2],
+    centre: Params,
+    step: Params,
     rule: CentreRule,
 }
 
@@ -575,8 +723,10 @@ struct Search<'a> {
     params: &'a EsRum,
     stage: Stage,
     graph: &'a CompGraph,
-    /// Quadrature nodes of `params.distribution` (empty when closed-form).
+    /// Quadrature nodes of `params.distribution` (empty when it needs none).
     nodes: &'a [f64],
+    /// Sample-point offsets of the empirical family's reference shape.
+    reference: [f64; ATOMS],
 }
 
 impl Search<'_> {
@@ -588,98 +738,175 @@ impl Search<'_> {
         }
     }
 
-    /// Predicted rate at which an entity at `a` beats one at `b`.
-    fn rate(&self, a: (f64, f64), b: (f64, f64)) -> f64 {
+    /// Turns searched parameters into what the model reads.
+    ///
+    /// Parametric families search `[μ, σ, …]` and resolve to the same
+    /// layout with σ replaced by the spread it stands for in this stage.
+    /// The empirical family searches `[location, offset₁ … offset₁₀]` and
+    /// resolves to its ten sample points `location + offsetₖ` (followed by
+    /// an unused slot). Searching a location plus offsets, one more number
+    /// than there are points, is what lets the first stage move a whole
+    /// distribution with a single parameter.
+    fn resolve(&self, raw: &Params) -> Params {
+        let mut out = [0.0; SLOTS];
+        match self.params.distribution.link() {
+            Link::Closed | Link::Quadrature(_) => {
+                out[0] = raw[0];
+                out[1] = self.sigma(raw[1]);
+            }
+            Link::Atoms => {
+                for k in 0..ATOMS {
+                    out[k] = raw[0] + raw[k + 1];
+                }
+            }
+        }
+        out
+    }
+
+    fn resolve_all(&self, policy: &[Params]) -> Vec<Params> {
+        policy.iter().map(|raw| self.resolve(raw)).collect()
+    }
+
+    /// The average opponent the virtual games are played against: mean 0
+    /// and spread 1.
+    fn average(&self) -> Params {
+        let mut out = [0.0; SLOTS];
+        match self.params.distribution.link() {
+            Link::Closed | Link::Quadrature(_) => out[1] = 1.0,
+            Link::Atoms => out[..ATOMS].copy_from_slice(&self.reference),
+        }
+        out
+    }
+
+    /// Predicted rate at which an entity with resolved parameters `a` beats
+    /// one with `b`.
+    fn rate(&self, a: &Params, b: &Params) -> f64 {
         self.params.distribution.win_probability(self.nodes, a, b)
     }
 
     /// Data misfit of one entity: the objective's loss on its record against
-    /// each of its opponents, given everyone else's `(μ, σ)` in `all`.
-    fn misfit(&self, dist: &[f64; 2], comps: &[(usize, (f64, f64))], all: &[[f64; 2]]) -> f64 {
-        let own = (dist[0], self.sigma(dist[1]));
-
+    /// each of its opponents, given everyone's resolved parameters.
+    fn misfit(&self, own: &Params, comps: &[(usize, (f64, f64))], resolved: &[Params]) -> f64 {
         comps
             .iter()
             .map(|(o_idx, (wins, n))| {
-                let [e_mu, e_sigma] = all[*o_idx];
-                let rate = self.rate(own, (e_mu, self.sigma(e_sigma)));
+                let rate = self.rate(own, &resolved[*o_idx]);
                 self.params.objective.loss(rate, *wins, *n)
             })
             .sum()
     }
 
+    /// How far an entity's spread and shape sit from the common one, the
+    /// quantity `sigma_shrinkage` multiplies.
+    ///
+    /// Parametric: `(ln σ)²`. Empirical: the mean squared gap between its
+    /// sorted offsets and the reference offsets, scaled so that a pure
+    /// change of spread costs about the same as it does for a parametric
+    /// family — and any change of shape costs as well. Because it is
+    /// measured on the offsets, it also settles how a shift is shared
+    /// between the location and the offsets.
+    fn shape_distance(&self, raw: &Params, sigma: f64) -> f64 {
+        match self.params.distribution.link() {
+            Link::Closed | Link::Quadrature(_) => sigma.ln() * sigma.ln(),
+            Link::Atoms => {
+                let mut offsets = [0.0; ATOMS];
+                offsets.copy_from_slice(&raw[1..]);
+                offsets.sort_by(f64::total_cmp);
+
+                let gap = offsets
+                    .iter()
+                    .zip(&self.reference)
+                    .map(|(o, r)| (o - r) * (o - r))
+                    .sum::<f64>()
+                    / ATOMS as f64;
+                let blur = RumDistribution::ATOM_BLUR;
+                gap / (1.0 - blur * blur)
+            }
+        }
+    }
+
     /// Everything in an entity's fitness that is not data: the `gamma`
-    /// penalty on the size of `(μ, σ)`, the pull of `ln σ` toward the
-    /// common spread, and the virtual games against an average opponent.
+    /// penalty on the size of its mean and spread, the pull of its spread
+    /// (and shape) toward the common one, and the virtual games against an
+    /// average opponent.
     ///
     /// The last two are what pin the model's free scale: the data misfit is
     /// unchanged when every μ and σ is multiplied by a constant, and both
     /// terms are smallest when the typical σ is 1. The virtual games are
     /// scored like real ones, by the same distribution and objective.
-    fn penalty(&self, dist: &[f64; 2]) -> f64 {
+    fn penalty(&self, raw: &Params, own: &Params) -> f64 {
         let p = self.params;
-        let (mu, sigma) = (dist[0], self.sigma(dist[1]));
-        let log_sigma = sigma.ln();
-        let vs_average = self.rate((mu, sigma), (0.0, 1.0));
+        let (mu, sigma) = p.distribution.moments(own);
+        let vs_average = self.rate(own, &self.average());
 
         p.gamma * (mu * mu + sigma * sigma).sqrt()
-            + p.sigma_shrinkage * log_sigma * log_sigma
+            + p.sigma_shrinkage * self.shape_distance(raw, sigma)
             + p.objective
                 .loss(vs_average, p.virtual_games, 2.0 * p.virtual_games)
     }
 
-    /// Fitness of one entity's `(μ, σ)` with the rest held at `all` (lower
-    /// is better): its data misfit plus its penalties.
-    fn score(&self, dist: &[f64; 2], comps: &[(usize, (f64, f64))], all: &[[f64; 2]]) -> f64 {
-        self.misfit(dist, comps, all) + self.penalty(dist)
+    /// Fitness of one entity's raw parameters with the rest held at
+    /// `resolved` (lower is better): its data misfit plus its penalties.
+    fn score(&self, raw: &Params, comps: &[(usize, (f64, f64))], resolved: &[Params]) -> f64 {
+        let own = self.resolve(raw);
+        self.misfit(&own, comps, resolved) + self.penalty(raw, &own)
     }
 
     /// The penalized misfit of a whole policy. Each pair appears in both
     /// entities' records, so the data terms are halved.
-    fn score_all(&self, policy: &[[f64; 2]]) -> f64 {
+    fn score_all(&self, policy: &[Params]) -> f64 {
+        let resolved = self.resolve_all(policy);
+
         parallel::par_map_indexed(policy.len(), |idx| {
-            0.5 * self.misfit(&policy[idx], &self.graph[idx], policy) + self.penalty(&policy[idx])
+            0.5 * self.misfit(&resolved[idx], &self.graph[idx], &resolved)
+                + self.penalty(&policy[idx], &resolved[idx])
         })
         .into_iter()
         .sum()
     }
 
     /// Per-entity fine tuning (v1 `tune_indivs`): `individual_candidates`
-    /// local perturbations, blend the best `individual_blend`, keep only if
-    /// the entity's own fitness improves.
+    /// local perturbations of the parameters this stage searches, blend the
+    /// best `individual_blend`, keep only if the entity's own fitness
+    /// improves.
     fn tune_individuals(
         &self,
-        policy: &[[f64; 2]],
-        out: &mut [[f64; 2]],
+        policy: &[Params],
+        out: &mut [Params],
         normal: &Normal<f64>,
         it: usize,
     ) {
         let p = self.params;
         let weights = decay_weights(p.individual_blend);
+        let dims = self.dimensions();
+        let resolved = self.resolve_all(policy);
+        let resolved = &resolved;
+
         parallel::par_for_each_mut(out, |c_idx, candidate| {
             let comps = &self.graph[c_idx];
             let seed = stream_seed(self.params.seed, self.stage, Phase::Individual, it, c_idx);
             let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
 
-            let mut grads: Vec<(f64, [f64; 2])> = (0..p.individual_candidates)
+            let mut grads: Vec<(f64, Params)> = (0..p.individual_candidates)
                 .map(|_| {
-                    let g = [
-                        candidate[0] + normal.sample(&mut rng),
-                        candidate[1] + normal.sample(&mut rng),
-                    ];
-                    (self.score(&g, comps, policy), g)
+                    let mut g = *candidate;
+                    for slot in &mut g[..dims] {
+                        *slot += normal.sample(&mut rng);
+                    }
+                    (self.score(&g, comps, resolved), g)
                 })
                 .collect();
             grads.sort_by(|a, b| a.0.total_cmp(&b.0));
 
             let mut next = *candidate;
             for (w, (_, g)) in weights.iter().zip(grads.iter()) {
-                next[0] += w * (g[0] - candidate[0]);
-                next[1] += w * (g[1] - candidate[1]);
+                for d in 0..dims {
+                    next[d] += w * (g[d] - candidate[d]);
+                }
             }
 
-            let old = self.score(&policy[c_idx], comps, policy);
-            let new = self.score(&next, comps, policy);
+            let old = self.score(&policy[c_idx], comps, resolved);
+            let new = self.score(&next, comps, resolved);
             *candidate = if new > old { policy[c_idx] } else { next };
         });
     }
@@ -688,24 +915,26 @@ impl Search<'_> {
     /// and writes the blend of the best `weights.len()` into `out`.
     fn blend_population(
         &self,
-        policy: &[[f64; 2]],
-        out: &mut [[f64; 2]],
+        policy: &[Params],
+        out: &mut [Params],
         normal: &Normal<f64>,
         weights: &[f64],
         n_gradients: usize,
         it: usize,
     ) {
-        let mut gradients: Vec<(f64, Vec<[f64; 2]>)> =
+        let dims = self.dimensions();
+        let mut gradients: Vec<(f64, Vec<Params>)> =
             parallel::par_map_indexed(n_gradients, |idx| {
                 let seed = stream_seed(self.params.seed, self.stage, Phase::Group, it, idx);
                 let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
-                let grad: Vec<[f64; 2]> = policy
+                let grad: Vec<Params> = policy
                     .iter()
                     .map(|p| {
-                        [
-                            p[0] + normal.sample(&mut rng),
-                            p[1] + normal.sample(&mut rng),
-                        ]
+                        let mut g = *p;
+                        for slot in &mut g[..dims] {
+                            *slot += normal.sample(&mut rng);
+                        }
+                        g
                     })
                     .collect();
                 (self.score_all(&grad), grad)
@@ -716,19 +945,24 @@ impl Search<'_> {
             let base = policy[p_idx];
             let mut next = base;
             for (w, (_, g)) in weights.iter().zip(gradients.iter()) {
-                next[0] += w * (g[p_idx][0] - base[0]);
-                next[1] += w * (g[p_idx][1] - base[1]);
+                for d in 0..dims {
+                    next[d] += w * (g[p_idx][d] - base[d]);
+                }
             }
             *arr = next;
         }
     }
 
-    /// How many of `(μ, σ)` this stage searches: σ is only a free parameter
-    /// once the variances are released.
+    /// How many leading parameters this stage searches. Only the location
+    /// until the variances are released; after that σ as well, or for the
+    /// empirical family every sample point's offset.
     fn dimensions(&self) -> usize {
         match (self.stage, self.params.mode) {
             (Stage::Means, _) | (_, RumMode::FixedSigma) => 1,
-            (Stage::Variances, RumMode::LearnedSigma) => 2,
+            (Stage::Variances, RumMode::LearnedSigma) => match self.params.distribution.link() {
+                Link::Closed | Link::Quadrature(_) => 2,
+                Link::Atoms => SLOTS,
+            },
         }
     }
 
@@ -744,7 +978,7 @@ impl Search<'_> {
     /// further out than chance, and shrinks when they crowd the centre.
     fn natural_pass(
         &self,
-        policy: &[[f64; 2]],
+        policy: &[Params],
         search: &mut [SearchDistribution],
         utilities: &[f64],
         it: usize,
@@ -752,21 +986,23 @@ impl Search<'_> {
         let dims = self.dimensions();
         // The canonical separable-NES step-size rate for `dims` parameters.
         let step_rate = (3.0 + (dims as f64).ln()) / (5.0 * (dims as f64).sqrt());
+        let resolved = self.resolve_all(policy);
+        let resolved = &resolved;
 
         parallel::par_for_each_mut(search, |idx, dist| {
             let comps = &self.graph[idx];
             let seed = stream_seed(self.params.seed, self.stage, Phase::Individual, it, idx);
             let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
 
-            let mut samples: Vec<(f64, [f64; 2])> = (0..utilities.len())
+            let mut samples: Vec<(f64, Params)> = (0..utilities.len())
                 .map(|_| {
-                    let mut z = [0.0; 2];
+                    let mut z = [0.0; SLOTS];
                     let mut point = dist.centre;
                     for d in 0..dims {
                         z[d] = rand_distr::StandardNormal.sample(&mut rng);
                         point[d] += dist.step[d] * z[d];
                     }
-                    (self.score(&point, comps, policy), z)
+                    (self.score(&point, comps, resolved), z)
                 })
                 .collect();
             samples.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -787,26 +1023,21 @@ impl Search<'_> {
     /// best set of centres visited. Nothing is rejected along the way — the
     /// centres follow the estimated gradient even when a pass makes the
     /// total worse — so the best is tracked separately.
-    fn run_natural(
-        &self,
-        policy: Vec<[f64; 2]>,
-        progress: &dyn Progress,
-        done: u64,
-    ) -> Vec<[f64; 2]> {
+    fn run_natural(&self, policy: Vec<Params>, progress: &dyn Progress, done: u64) -> Vec<Params> {
         let p = self.params;
         let utilities = natural_utilities(p.individual_candidates);
         let rule = match p.search {
             RumSearch::Elitist | RumSearch::Natural => CentreRule::Latest,
             RumSearch::NaturalAdam => CentreRule::Adam {
-                first: [0.0; 2],
-                second: [0.0; 2],
+                first: [0.0; SLOTS],
+                second: [0.0; SLOTS],
             },
         };
         let mut search: Vec<SearchDistribution> = policy
             .iter()
             .map(|centre| SearchDistribution {
                 centre: *centre,
-                step: [p.alpha; 2],
+                step: [p.alpha; SLOTS],
                 rule,
             })
             .collect();
@@ -841,7 +1072,7 @@ impl Search<'_> {
     /// Runs one stage from `policy` with the configured search and returns
     /// the best policy found, with every σ resolved to the spread it stands
     /// for.
-    fn run(&self, policy: Vec<[f64; 2]>, progress: &dyn Progress, done: u64) -> Vec<[f64; 2]> {
+    fn run(&self, policy: Vec<Params>, progress: &dyn Progress, done: u64) -> Vec<Params> {
         let mut policy = match self.params.search {
             RumSearch::Elitist => self.run_elitist(policy, progress, done),
             RumSearch::Natural | RumSearch::NaturalAdam => self.run_natural(policy, progress, done),
@@ -850,8 +1081,15 @@ impl Search<'_> {
         // The stored σ only means something through `sigma`: a pinned stage
         // lets it drift unobserved, and the next stage must not start from
         // that drift.
-        for entry in &mut policy {
-            entry[1] = self.sigma(entry[1]);
+        match self.params.distribution.link() {
+            Link::Closed | Link::Quadrature(_) => {
+                for entry in &mut policy {
+                    entry[1] = self.sigma(entry[1]);
+                }
+            }
+            // Offsets are never pinned to something other than what is
+            // stored, so there is nothing to resolve.
+            Link::Atoms => {}
         }
 
         policy
@@ -863,10 +1101,10 @@ impl Search<'_> {
     /// gating); a phase that fails cools its own perturbation scale.
     fn run_elitist(
         &self,
-        mut policy: Vec<[f64; 2]>,
+        mut policy: Vec<Params>,
         progress: &dyn Progress,
         done: u64,
-    ) -> Vec<[f64; 2]> {
+    ) -> Vec<Params> {
         let p = self.params;
         let (n_gradients, n_children) = p.population.sizes(self.graph.len());
         let weights = decay_weights(n_children);
@@ -951,6 +1189,7 @@ impl Ranker for EsRum {
                     stage: *stage,
                     graph: &graph,
                     nodes: &nodes,
+                    reference: RumDistribution::reference_offsets(),
                 };
                 policy = search.run(policy, progress, (idx * self.passes) as u64);
             }
@@ -965,13 +1204,13 @@ impl Ranker for EsRum {
             .collect();
 
         let mut names = Interner::new();
-        let mut entries: Vec<[f64; 2]> = Vec::new();
+        let mut entries: Vec<Fitted> = Vec::new();
         for (idx, kept) in keep.iter().enumerate() {
             if !kept {
                 continue;
             }
             names.intern(data.interner().resolve(idx as u32));
-            entries.push(policy[idx]);
+            entries.push(self.summarize(&policy[idx]));
         }
         if entries.is_empty() {
             return Err(Error::InvalidInput(
@@ -979,14 +1218,17 @@ impl Ranker for EsRum {
             ));
         }
 
-        let min_mu = entries.iter().map(|e| e[0]).fold(f64::INFINITY, f64::min);
+        let min_mu = entries.iter().map(|e| e.mu).fold(f64::INFINITY, f64::min);
         let max_sigma = entries
             .iter()
-            .map(|e| e[1])
+            .map(|e| e.sigma)
             .fold(f64::NEG_INFINITY, f64::max);
         for e in &mut entries {
-            e[0] = (e[0] - min_mu) / max_sigma;
-            e[1] /= max_sigma;
+            e.mu = (e.mu - min_mu) / max_sigma;
+            e.sigma /= max_sigma;
+            e.atoms
+                .iter_mut()
+                .for_each(|a| *a = (*a - min_mu) / max_sigma);
         }
 
         Ok(EsRumModel {
@@ -997,11 +1239,23 @@ impl Ranker for EsRum {
     }
 }
 
+/// One entity line in the state file.
 #[derive(Debug, Serialize, Deserialize)]
 struct RumLine {
     id: String,
     mu: f64,
     sigma: f64,
+    /// Sample points of the empirical family; empty for the others.
+    atoms: Vec<f64>,
+}
+
+/// One entity's fitted utility distribution, on the normalized scale.
+#[derive(Debug, Clone, PartialEq)]
+struct Fitted {
+    mu: f64,
+    sigma: f64,
+    /// Sample points of the empirical family; empty for the others.
+    atoms: Vec<f64>,
 }
 
 /// Fitted `(μ, σ)` per entity (normalized; relative scale only).
@@ -1009,16 +1263,28 @@ struct RumLine {
 pub struct EsRumModel {
     params: EsRum,
     names: Interner,
-    entries: Vec<[f64; 2]>,
+    entries: Vec<Fitted>,
 }
 
 impl EsRumModel {
-    /// `(name, μ, σ)` rows.
+    /// `(name, μ, σ)` rows. For the empirical family μ and σ are the mean
+    /// and standard deviation of the entity's sample points, blur included.
     pub fn distributions(&self) -> impl Iterator<Item = (&str, f64, f64)> {
         self.names
             .names()
             .zip(self.entries.iter())
-            .map(|(n, e)| (n, e[0], e[1]))
+            .map(|(n, e)| (n, e.mu, e.sigma))
+    }
+
+    /// `(name, sample points)` rows: each entity's ten utility sample
+    /// points for the empirical family, on the same normalized scale as μ;
+    /// empty for every other family. The blur on each point is not stored:
+    /// on this scale its variance is `σ²` less the variance of the points.
+    pub fn atoms(&self) -> impl Iterator<Item = (&str, &[f64])> {
+        self.names
+            .names()
+            .zip(self.entries.iter())
+            .map(|(n, e)| (n, e.atoms.as_slice()))
     }
 }
 
@@ -1029,16 +1295,19 @@ impl RankModel for EsRumModel {
 
     /// Primary score is μ.
     fn scores(&self) -> impl Iterator<Item = (&str, f64)> {
-        self.names.names().zip(self.entries.iter().map(|e| e[0]))
+        self.names.names().zip(self.entries.iter().map(|e| e.mu))
     }
 
     fn save_jsonl<W: std::io::Write>(&self, w: W) -> Result<()> {
         let lines: Vec<RumLine> = self
-            .distributions()
-            .map(|(id, mu, sigma)| RumLine {
+            .names
+            .names()
+            .zip(self.entries.iter())
+            .map(|(id, e)| RumLine {
                 id: id.to_string(),
-                mu,
-                sigma,
+                mu: e.mu,
+                sigma: e.sigma,
+                atoms: e.atoms.clone(),
             })
             .collect();
         state::save_model(w, "es-rum", &self.params, &lines)
@@ -1047,7 +1316,14 @@ impl RankModel for EsRumModel {
     fn load_jsonl<R: std::io::BufRead>(r: R) -> Result<Self> {
         let (params, lines): (EsRum, Vec<RumLine>) = state::load_model(r, "es-rum")?;
         let names = Interner::from_names(lines.iter().map(|l| l.id.as_str()))?;
-        let entries = lines.iter().map(|l| [l.mu, l.sigma]).collect();
+        let entries = lines
+            .into_iter()
+            .map(|l| Fitted {
+                mu: l.mu,
+                sigma: l.sigma,
+                atoms: l.atoms,
+            })
+            .collect();
         Ok(Self {
             params,
             names,
@@ -1148,22 +1424,42 @@ mod tests {
             stage: Stage::Variances,
             graph,
             nodes: &[],
+            reference: RumDistribution::reference_offsets(),
         }
     }
 
-    const FAMILIES: [RumDistribution; 4] = [
+    /// Parameters of a parametric entity at `(μ, σ)`.
+    fn point(mu: f64, sigma: f64) -> Params {
+        let mut p = [0.0; SLOTS];
+        p[0] = mu;
+        p[1] = sigma;
+        p
+    }
+
+    /// Resolved parameters of an empirical entity with these sample points.
+    fn points(atoms: [f64; ATOMS]) -> Params {
+        let mut p = [0.0; SLOTS];
+        p[..ATOMS].copy_from_slice(&atoms);
+        p
+    }
+
+    const SHAPES: [Shape; 3] = [Shape::Logistic, Shape::Laplace, Shape::Gumbel];
+
+    const FAMILIES: [RumDistribution; 5] = [
         RumDistribution::Gaussian,
         RumDistribution::Logistic,
         RumDistribution::Laplace,
         RumDistribution::Gumbel,
+        RumDistribution::Empirical,
     ];
 
-    /// Every family is standardized: its quantile inverts its CDF, and its
-    /// quadrature nodes have mean 0 and variance 1 (to quadrature accuracy;
-    /// the heavy-tailed families lose a little variance in the end slices).
+    /// Every quadrature shape is standardized: its quantile inverts its
+    /// CDF, and its nodes have mean 0 and variance 1 (to quadrature
+    /// accuracy; the heavy-tailed shapes lose a little variance in the end
+    /// slices).
     #[test]
-    fn families_are_standardized() {
-        for family in FAMILIES {
+    fn shapes_are_standardized() {
+        for family in SHAPES {
             for p in [0.01, 0.2, 0.5, 0.8, 0.99] {
                 let back = family.cdf(family.quantile(p));
                 assert!((back - p).abs() < 1e-6, "{family:?} at {p}: {back}");
@@ -1180,24 +1476,29 @@ mod tests {
     }
 
     /// The quadrature reproduces, to within its accuracy of a few
-    /// thousandths, the two closed forms that exist at equal spreads: a difference of Gumbels is logistic (the Bradley-Terry
-    /// link), and a difference of Laplaces at gap `d` (in units of the
+    /// thousandths, the two closed forms that exist at equal spreads: a
+    /// difference of Gumbels is logistic (the Bradley-Terry link), and a difference of Laplaces at gap `d` (in units of the
     /// scale) wins with probability `1 − ½·e^(−d)·(1 + d/2)`.
     #[test]
     fn quadrature_matches_closed_forms() {
         for gap in [0.0, 0.3, 1.0, 2.5] {
             for sigma in [0.5, 1.0, 2.0] {
                 let gumbel = RumDistribution::Gumbel;
-                let got = gumbel.win_probability(&gumbel.nodes(), (gap, sigma), (0.0, sigma));
-                let want = 1.0 / (1.0 + (-gap / (RumDistribution::GUMBEL_SCALE * sigma)).exp());
+                let got =
+                    gumbel.win_probability(&gumbel.nodes(), &point(gap, sigma), &point(0.0, sigma));
+                let want = 1.0 / (1.0 + (-gap / (Shape::GUMBEL_SCALE * sigma)).exp());
                 assert!(
                     (got - want).abs() < 4e-3,
                     "gumbel {gap}/{sigma}: {got} vs {want}"
                 );
 
                 let laplace = RumDistribution::Laplace;
-                let got = laplace.win_probability(&laplace.nodes(), (gap, sigma), (0.0, sigma));
-                let d = gap / (RumDistribution::LAPLACE_SCALE * sigma);
+                let got = laplace.win_probability(
+                    &laplace.nodes(),
+                    &point(gap, sigma),
+                    &point(0.0, sigma),
+                );
+                let d = gap / (Shape::LAPLACE_SCALE * sigma);
                 let want = 1.0 - 0.5 * (-d).exp() * (1.0 + d / 2.0);
                 assert!(
                     (got - want).abs() < 4e-3,
@@ -1213,8 +1514,11 @@ mod tests {
     fn win_probabilities_are_complementary() {
         for family in FAMILIES {
             let nodes = family.nodes();
-            let (a, b) = ((0.7, 0.4), (-0.2, 1.9));
-            let sum = family.win_probability(&nodes, a, b) + family.win_probability(&nodes, b, a);
+            // Read as (μ, σ) by the parametric families and as the first
+            // two sample points by the empirical one.
+            let (a, b) = (point(0.7, 0.4), point(-0.2, 1.9));
+            let sum =
+                family.win_probability(&nodes, &a, &b) + family.win_probability(&nodes, &b, &a);
             assert!((sum - 1.0).abs() < 1e-12, "{family:?}: {sum}");
         }
     }
@@ -1225,12 +1529,185 @@ mod tests {
     #[test]
     fn gumbel_skew_makes_the_erratic_entity_the_underdog() {
         let gumbel = RumDistribution::Gumbel;
-        let p = gumbel.win_probability(&gumbel.nodes(), (0.0, 3.0), (0.0, 0.1));
+        let p = gumbel.win_probability(&gumbel.nodes(), &point(0.0, 3.0), &point(0.0, 0.1));
         assert!(p < 0.45, "{p}");
 
         let gaussian = RumDistribution::Gaussian;
-        let even = gaussian.win_probability(&[], (0.0, 3.0), (0.0, 0.1));
+        let even = gaussian.win_probability(&[], &point(0.0, 3.0), &point(0.0, 0.1));
         assert!((even - 0.5).abs() < 1e-6, "{even}");
+    }
+
+    /// The empirical family's reference shape has mean 0 and, with the
+    /// blur, spread exactly 1; and two entities with the same sample points
+    /// are an even match.
+    #[test]
+    fn empirical_reference_is_standardized() {
+        let family = RumDistribution::Empirical;
+        let reference = points(RumDistribution::reference_offsets());
+        let (mean, sd) = family.moments(&reference);
+        assert!(mean.abs() < 1e-12, "{mean}");
+        assert!((sd - 1.0).abs() < 1e-12, "{sd}");
+
+        let even = family.win_probability(&[], &reference, &reference);
+        assert!((even - 0.5).abs() < 1e-12, "{even}");
+    }
+
+    /// One sample point each, far enough apart that the blur does not
+    /// matter: the higher always wins. With ten points each, the win rate
+    /// is the share of pairings won — here 7 of `a`'s points sit above all
+    /// of `b`'s and 3 below, so `a` wins 0.7.
+    #[test]
+    fn empirical_win_rate_counts_pairings() {
+        let family = RumDistribution::Empirical;
+        let a = points([
+            -100.0, -100.0, -100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0,
+        ]);
+        let b = points([0.0; ATOMS]);
+        let got = family.win_probability(&[], &a, &b);
+        assert!((got - 0.7).abs() < 1e-12, "{got}");
+    }
+
+    /// Non-transitive dice: three entities whose sample points make each
+    /// beat the next more often than not, all with the same mean. No
+    /// (μ, σ) family can express this.
+    #[test]
+    fn empirical_family_expresses_a_cycle() {
+        let family = RumDistribution::Empirical;
+        let spread = |faces: [f64; 3]| {
+            let mut atoms = [0.0; ATOMS];
+            for (k, slot) in atoms.iter_mut().enumerate() {
+                *slot = 100.0 * faces[k * 3 / ATOMS];
+            }
+            points(atoms)
+        };
+        // The classic 2-4-9 / 1-6-8 / 3-5-7 dice, each face about a third.
+        let (a, b, c) = (
+            spread([2.0, 4.0, 9.0]),
+            spread([1.0, 6.0, 8.0]),
+            spread([3.0, 5.0, 7.0]),
+        );
+
+        for (name, x, y) in [
+            ("a over b", &a, &b),
+            ("b over c", &b, &c),
+            ("c over a", &c, &a),
+        ] {
+            let p = family.win_probability(&[], x, y);
+            assert!(p > 0.5, "{name}: {p}");
+        }
+    }
+
+    /// The shape distance is zero at the reference shape, matches the
+    /// parametric `(σ − 1)²`-like cost for a pure change of spread (offsets
+    /// doubled: mean squared gap equals the offsets' own variance, which
+    /// the scaling turns into exactly 1), and does not care about the order
+    /// the offsets are stored in.
+    #[test]
+    fn empirical_shape_distance_matches_hand_values() {
+        let algo = EsRum {
+            distribution: RumDistribution::Empirical,
+            ..unregularized()
+        };
+        let graph = CompGraph::new();
+        let s = search(&algo, &graph);
+        let reference = RumDistribution::reference_offsets();
+
+        let mut raw = [0.0; SLOTS];
+        raw[1..].copy_from_slice(&reference);
+        assert!(s.shape_distance(&raw, 1.0).abs() < 1e-12);
+
+        let mut doubled = raw;
+        doubled[1..].iter_mut().for_each(|o| *o *= 2.0);
+        let got = s.shape_distance(&doubled, 1.0);
+        assert!((got - 1.0).abs() < 1e-12, "{got}");
+
+        doubled[1..].reverse();
+        assert!((s.shape_distance(&doubled, 1.0) - got).abs() < 1e-12);
+    }
+
+    /// A rock-paper-scissors record: every (μ, σ) fit must call each
+    /// matchup even, while the empirical family learns that each entity
+    /// beats the next. It cannot reach the record's 80% on all three:
+    /// three independent utilities cannot all cycle above (√5 − 1)/2 ≈
+    /// 0.618, so the fit favours every winner but by less.
+    #[test]
+    fn empirical_family_fits_a_cycle() {
+        let mut d = PairwiseDataset::new();
+        for (winner, loser) in [
+            ("rock", "scissors"),
+            ("scissors", "paper"),
+            ("paper", "rock"),
+        ] {
+            d.push(winner, loser, 80.0);
+            d.push(loser, winner, 20.0);
+        }
+
+        let m = EsRum {
+            distribution: RumDistribution::Empirical,
+            search: RumSearch::Natural,
+            passes: 300,
+            sigma_shrinkage: 0.0,
+            ..Default::default()
+        }
+        .fit(&d)
+        .unwrap();
+
+        // The saved points are on the normalized scale; the blur shrank by
+        // the same factor, which σ² less the points' variance gives back.
+        let sigma: HashMap<&str, f64> = m.distributions().map(|(n, _, s)| (n, s)).collect();
+        let atoms: HashMap<&str, Params> = m
+            .atoms()
+            .map(|(name, a)| {
+                let mean = a.iter().sum::<f64>() / ATOMS as f64;
+                let variance = a.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / ATOMS as f64;
+                let shrink = (sigma[name].powi(2) - variance).sqrt() / RumDistribution::ATOM_BLUR;
+
+                let mut p = [0.0; SLOTS];
+                for (slot, x) in p.iter_mut().zip(a) {
+                    *slot = x / shrink;
+                }
+                (name, p)
+            })
+            .collect();
+
+        for (winner, loser) in [
+            ("rock", "scissors"),
+            ("scissors", "paper"),
+            ("paper", "rock"),
+        ] {
+            let p = RumDistribution::Empirical.win_probability(&[], &atoms[winner], &atoms[loser]);
+            assert!(p > 0.5 && p < 0.8, "{winner} over {loser}: {p}");
+        }
+    }
+
+    /// In fixed-sigma mode the sample points keep the reference shape and
+    /// only shift, so every entity reports the same spread; a state file
+    /// keeps the points.
+    #[test]
+    fn empirical_fixed_sigma_keeps_the_shape_and_round_trips() {
+        let m = EsRum {
+            distribution: RumDistribution::Empirical,
+            mode: RumMode::FixedSigma,
+            passes: 30,
+            ..Default::default()
+        }
+        .fit(&data())
+        .unwrap();
+
+        let order: Vec<&str> = m.sorted_scores().iter().map(|e| e.0).collect();
+        assert_eq!(order, vec!["a", "b", "c"]);
+        for (name, _, sigma) in m.distributions() {
+            assert!((sigma - 1.0).abs() < 1e-9, "{name}: σ = {sigma}");
+        }
+        assert!(m.atoms().all(|(_, a)| a.len() == ATOMS));
+
+        let mut buf = Vec::new();
+        m.save_jsonl(&mut buf).unwrap();
+        let back = EsRumModel::load_jsonl(buf.as_slice()).unwrap();
+        assert_eq!(back.entries, m.entries);
+
+        let gaussian = EsRum::default().fit(&data()).unwrap();
+        assert!(gaussian.atoms().all(|(_, a)| a.is_empty()));
     }
 
     /// Brier hand values: predicting 0.8 for 3 wins in 4 costs
@@ -1283,7 +1760,7 @@ mod tests {
             ..unregularized()
         };
         let graph = CompGraph::new();
-        let policy = [[0.0, 1.0], [0.0, 1.0]];
+        let policy = [point(0.0, 1.0), point(0.0, 1.0)];
         let got = search(&algo, &graph).score(&policy[0], &[(1, (1.0, 2.0))], &policy);
         assert!((got - (2.0 * 2f64.ln() + 0.5)).abs() < 1e-12, "{got}");
     }
@@ -1294,7 +1771,7 @@ mod tests {
     fn certain_predictions_cost_a_finite_amount() {
         let algo = unregularized();
         let graph = CompGraph::new();
-        let policy = [[-50.0, 1e-5], [50.0, 1e-5]];
+        let policy = [point(-50.0, 1e-5), point(50.0, 1e-5)];
         let got = search(&algo, &graph).score(&policy[0], &[(1, (1.0, 1.0))], &policy);
         assert!(got.is_finite() && got > 20.0, "{got}");
     }
@@ -1305,19 +1782,19 @@ mod tests {
     #[test]
     fn penalties_match_hand_values() {
         let graph = CompGraph::new();
-        let point = [0.0, std::f64::consts::E];
+        let at = point(0.0, std::f64::consts::E);
 
         let shrink = EsRum {
             sigma_shrinkage: 2.0,
             ..unregularized()
         };
-        assert!((search(&shrink, &graph).penalty(&point) - 2.0).abs() < 1e-12);
+        assert!((search(&shrink, &graph).penalty(&at, &at) - 2.0).abs() < 1e-12);
 
         let anchored = EsRum {
             virtual_games: 0.5,
             ..unregularized()
         };
-        let got = search(&anchored, &graph).penalty(&point);
+        let got = search(&anchored, &graph).penalty(&at, &at);
         assert!((got - 2f64.ln()).abs() < 1e-12, "{got}");
     }
 
@@ -1327,7 +1804,7 @@ mod tests {
     fn total_counts_each_pair_once() {
         let algo = unregularized();
         let graph: CompGraph = vec![vec![(1, (1.0, 2.0))], vec![(0, (1.0, 2.0))]];
-        let got = search(&algo, &graph).score_all(&[[0.0, 1.0], [0.0, 1.0]]);
+        let got = search(&algo, &graph).score_all(&[point(0.0, 1.0), point(0.0, 1.0)]);
         assert!((got - 2.0 * 2f64.ln()).abs() < 1e-12, "{got}");
     }
 
@@ -1581,8 +2058,8 @@ mod tests {
     #[test]
     fn adam_rule_matches_hand_values() {
         let mut rule = CentreRule::Adam {
-            first: [0.0; 2],
-            second: [0.0; 2],
+            first: [0.0; SLOTS],
+            second: [0.0; SLOTS],
         };
         let first = rule.advance(0, 2.0, 0);
         assert!((first - 1.0).abs() < 1e-6, "{first}");
