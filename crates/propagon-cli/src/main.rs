@@ -51,9 +51,9 @@ use propagon::algos::{
     LinUcbModel, Lmsr, Lsr, MElo, Mallows, Massey, Mc4, McValue, Missing, MovElo, NashAveraging,
     OddsDevig, OffenseDefense, OpinionPool, PageRank, PairwiseTests, PlackettLuce, PoolKind,
     RandomWalker, RankCentrality, ResampleScheme, RumDistribution, RumMode, RumObjective,
-    RumPopulation, SerialRank, Sink, SlidingWindowUcb, SourceBudget, SwUcbModel, TdValue,
-    TeamAggregate, TeamBradleyTerry, Teleport, ThurstoneMosteller, TieModel, ValueCompare, Visit,
-    WengLin, WengLinVariant, Whr, WinRate, Winsorize, brier_score, calibration_table,
+    RumPopulation, RumSearch, SerialRank, Sink, SlidingWindowUcb, SourceBudget, SwUcbModel,
+    TdValue, TeamAggregate, TeamBradleyTerry, Teleport, ThurstoneMosteller, TieModel, ValueCompare,
+    Visit, WengLin, WengLinVariant, Whr, WinRate, Winsorize, brier_score, calibration_table,
     closing_line_value, extract_components, fractional_kelly, log_loss,
 };
 use propagon::{
@@ -446,6 +446,17 @@ fn tournament_cmd() -> Command {
                         .value_parser(["log-likelihood", "brier"])
                         .default_value("log-likelihood")
                         .help("How predictions are scored against the record"),
+                )
+                .arg(
+                    Arg::new("search")
+                        .long("search")
+                        .value_parser(["elitist", "natural"])
+                        .default_value("elitist")
+                        .help(
+                            "Evolution strategy: elitist blends each entity's best \
+                             perturbations; natural (NES) adapts a search distribution \
+                             per entity",
+                        ),
                 )
                 .arg(opt_def::<usize>(
                     "passes",
@@ -2062,6 +2073,10 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
             es.objective = match choice(sm, "objective", "log-likelihood") {
                 "brier" => RumObjective::Brier,
                 _ => RumObjective::LogLikelihood,
+            };
+            es.search = match choice(sm, "search", "elitist") {
+                "natural" => RumSearch::Natural,
+                _ => RumSearch::Elitist,
             };
 
             // clap enforces that the two population flags come together.

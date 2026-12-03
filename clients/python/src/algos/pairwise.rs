@@ -240,15 +240,16 @@ model_class!(EsRumModel, "EsRumModel", propagon::algos::EsRumModel);
 custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
     /// Configure ES-RUM. `mode` is "learned-sigma" or "fixed-sigma";
     /// `distribution` is "gaussian", "logistic", "laplace" or "gumbel";
-    /// `objective` is "log-likelihood" or "brier"; `population` is a
-    /// `RumPopulation` (auto or fixed).
+    /// `objective` is "log-likelihood" or "brier"; `search` is "elitist"
+    /// or "natural"; `population` is a `RumPopulation` (auto or fixed).
     #[new]
-    #[pyo3(signature = (*, mode=None, distribution=None, objective=None, passes=None, alpha=None, individual_candidates=None, individual_blend=None, population=None, gamma=None, sigma_shrinkage=None, virtual_games=None, min_obs=None, prior=None, seed=None))]
+    #[pyo3(signature = (*, mode=None, distribution=None, objective=None, search=None, passes=None, alpha=None, individual_candidates=None, individual_blend=None, population=None, gamma=None, sigma_shrinkage=None, virtual_games=None, min_obs=None, prior=None, seed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         mode: Option<String>,
         distribution: Option<String>,
         objective: Option<String>,
+        search: Option<String>,
         passes: Option<usize>,
         alpha: Option<f64>,
         individual_candidates: Option<usize>,
@@ -271,6 +272,9 @@ custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
         }
         if let Some(s) = objective {
             p.objective = unit_enum(&s, "objective", "log-likelihood, brier")?;
+        }
+        if let Some(s) = search {
+            p.search = unit_enum(&s, "search", "elitist, natural")?;
         }
         if let Some(v) = passes {
             p.passes = v;

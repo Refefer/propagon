@@ -258,6 +258,9 @@ fn es_rum_build(p: EsRumParams) -> Result<EsRum, Error> {
     if let Some(s) = p.objective {
         a.objective = unit_enum(&s, "objective")?;
     }
+    if let Some(s) = p.search {
+        a.search = unit_enum(&s, "search")?;
+    }
     if let Some(population) = p.population {
         a.population = rum_population(population);
     }

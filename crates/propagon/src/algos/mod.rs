@@ -90,7 +90,9 @@ pub use diagnostics::{
 pub use dueling::{DuelingBandit, DuelingModel, DuelingPolicy};
 pub use elo::{Elo, EloModel};
 pub use elo_mov::{MovElo, MovEloModel};
-pub use esrum::{EsRum, EsRumModel, RumDistribution, RumMode, RumObjective, RumPopulation};
+pub use esrum::{
+    EsRum, EsRumModel, RumDistribution, RumMode, RumObjective, RumPopulation, RumSearch,
+};
 pub use footrule::{Footrule, FootruleModel};
 pub use generalized_bt::{GeneralizedBt, GeneralizedBtModel, HomeAdvantage, TieModel};
 pub use glicko2::{Glicko2, Glicko2Model, PlayerState};

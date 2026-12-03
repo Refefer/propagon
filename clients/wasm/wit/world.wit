@@ -791,11 +791,13 @@ interface pairwise {
 
     /// `mode`: "learned-sigma" (a σ per entity) or "fixed-sigma" (every σ
     /// pinned to 1). `distribution`: "gaussian", "logistic", "laplace" or
-    /// "gumbel". `objective`: "log-likelihood" or "brier".
+    /// "gumbel". `objective`: "log-likelihood" or "brier". `search`:
+    /// "elitist" or "natural" (a per-entity natural evolution strategy).
     record es-rum-params {
         mode: option<string>,
         distribution: option<string>,
         objective: option<string>,
+        search: option<string>,
         passes: option<u32>,
         alpha: option<f64>,
         individual-candidates: option<u32>,
