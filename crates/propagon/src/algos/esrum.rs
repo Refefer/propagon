@@ -220,6 +220,12 @@ pub enum RumSearch {
     /// entity and per parameter, so `alpha` is only the starting step;
     /// `individual_blend` and `population` are not used.
     Natural,
+    /// The natural search with Adam on the centre: the same samples and
+    /// step-size adaptation, but each entity's centre follows a running,
+    /// variance-normalized average of its gradient estimates instead of
+    /// the latest estimate alone. Averaging over passes damps the sampling
+    /// noise of a small candidate count.
+    NaturalAdam,
 }
 
 /// How many whole-policy candidates the population step tries per pass, and
@@ -375,7 +381,7 @@ impl EsRum {
         match self.search {
             RumSearch::Elitist => {}
             // One sample cannot be ranked against anything.
-            RumSearch::Natural => {
+            RumSearch::Natural | RumSearch::NaturalAdam => {
                 if self.individual_candidates < 2 {
                     return Err(Error::InvalidInput(format!(
                         "es-rum natural search needs at least 2 individual candidates, got {}",
@@ -514,12 +520,54 @@ fn natural_utilities(n: usize) -> Vec<f64> {
         .collect()
 }
 
+/// How a natural-search centre turns its gradient estimates into moves.
+#[derive(Clone, Copy)]
+enum CentreRule {
+    /// Move by the latest estimate (plain separable NES, rate 1).
+    Latest,
+    /// Adam: move by the bias-corrected running mean of the estimates over
+    /// the root of their running mean square, per parameter.
+    Adam { first: [f64; 2], second: [f64; 2] },
+}
+
+impl CentreRule {
+    /// Adam's decay for the running mean of the gradient.
+    const BETA_FIRST: f64 = 0.9;
+    /// Adam's decay for the running mean of the squared gradient.
+    const BETA_SECOND: f64 = 0.999;
+    /// Adam's learning rate, in units of the entity's current step size.
+    const ADAM_RATE: f64 = 1.0;
+    /// Keeps Adam's ratio finite when no gradient has been seen.
+    const EPSILON: f64 = 1e-8;
+
+    /// Folds the gradient estimate `gradient` for parameter `d` on pass
+    /// `pass` (from 0) into the rule and returns how far the centre should
+    /// move, in units of its step size.
+    fn advance(&mut self, d: usize, gradient: f64, pass: usize) -> f64 {
+        match self {
+            CentreRule::Latest => gradient,
+            CentreRule::Adam { first, second } => {
+                first[d] = Self::BETA_FIRST * first[d] + (1.0 - Self::BETA_FIRST) * gradient;
+                second[d] =
+                    Self::BETA_SECOND * second[d] + (1.0 - Self::BETA_SECOND) * gradient * gradient;
+
+                let seen = (pass + 1) as i32;
+                let mean = first[d] / (1.0 - Self::BETA_FIRST.powi(seen));
+                let mean_square = second[d] / (1.0 - Self::BETA_SECOND.powi(seen));
+                Self::ADAM_RATE * mean / (mean_square.sqrt() + Self::EPSILON)
+            }
+        }
+    }
+}
+
 /// One entity's Gaussian search distribution in the natural search: where
-/// it is centred in `(μ, σ)` and how far it samples along each.
+/// it is centred in `(μ, σ)`, how far it samples along each, and how its
+/// centre follows the gradient.
 #[derive(Clone, Copy)]
 struct SearchDistribution {
     centre: [f64; 2],
     step: [f64; 2],
+    rule: CentreRule,
 }
 
 /// One stage of the evolution-strategy search over a comparison graph.
@@ -689,8 +737,9 @@ impl Search<'_> {
     /// previous centres in `policy`, and moves its centre and step sizes
     /// along the rank-weighted natural gradient (separable NES).
     ///
-    /// With samples `x = centre + step·z`, the centre moves by
-    /// `step · Σ u·z` and each step size is multiplied by
+    /// With samples `x = centre + step·z`, the gradient estimate is
+    /// `Σ u·z`; the centre moves by `step` times what its [`CentreRule`]
+    /// makes of that, and each step size is multiplied by
     /// `exp(rate/2 · Σ u·(z² − 1))`: it grows when the good samples lie
     /// further out than chance, and shrinks when they crowd the centre.
     fn natural_pass(
@@ -728,7 +777,7 @@ impl Search<'_> {
                     shift += u * z[d];
                     spread += u * (z[d] * z[d] - 1.0);
                 }
-                dist.centre[d] += dist.step[d] * shift;
+                dist.centre[d] += dist.step[d] * dist.rule.advance(d, shift, it);
                 dist.step[d] *= (0.5 * step_rate * spread).exp();
             }
         });
@@ -746,11 +795,19 @@ impl Search<'_> {
     ) -> Vec<[f64; 2]> {
         let p = self.params;
         let utilities = natural_utilities(p.individual_candidates);
+        let rule = match p.search {
+            RumSearch::Elitist | RumSearch::Natural => CentreRule::Latest,
+            RumSearch::NaturalAdam => CentreRule::Adam {
+                first: [0.0; 2],
+                second: [0.0; 2],
+            },
+        };
         let mut search: Vec<SearchDistribution> = policy
             .iter()
             .map(|centre| SearchDistribution {
                 centre: *centre,
                 step: [p.alpha; 2],
+                rule,
             })
             .collect();
 
@@ -787,7 +844,7 @@ impl Search<'_> {
     fn run(&self, policy: Vec<[f64; 2]>, progress: &dyn Progress, done: u64) -> Vec<[f64; 2]> {
         let mut policy = match self.params.search {
             RumSearch::Elitist => self.run_elitist(policy, progress, done),
-            RumSearch::Natural => self.run_natural(policy, progress, done),
+            RumSearch::Natural | RumSearch::NaturalAdam => self.run_natural(policy, progress, done),
         };
 
         // The stored σ only means something through `sigma`: a pinned stage
@@ -1514,6 +1571,55 @@ mod tests {
         .fit(&data())
         .unwrap();
         assert_ne!(rows(&m1), rows(&elitist));
+    }
+
+    /// Adam hand values. The first estimate always moves the centre one full
+    /// rate in its direction (bias correction cancels the decay), and a
+    /// sign flip afterwards is damped by the running mean:
+    /// m = 0.9·0.1·2 − 0.1·2 = −0.02 → m̂ = −0.02/0.19;
+    /// v = 0.999·0.001·4 + 0.001·4 → v̂ = 4, so the move is m̂/2.
+    #[test]
+    fn adam_rule_matches_hand_values() {
+        let mut rule = CentreRule::Adam {
+            first: [0.0; 2],
+            second: [0.0; 2],
+        };
+        let first = rule.advance(0, 2.0, 0);
+        assert!((first - 1.0).abs() < 1e-6, "{first}");
+
+        let second = rule.advance(0, -2.0, 1);
+        let want = (-0.02 / 0.19) / 2.0;
+        assert!((second - want).abs() < 1e-6, "{second} vs {want}");
+
+        // The other parameter's moments are untouched.
+        let other = rule.advance(1, -3.0, 0);
+        assert!((other + 1.0).abs() < 1e-6, "{other}");
+
+        assert_eq!(CentreRule::Latest.advance(0, 0.37, 5), 0.37);
+    }
+
+    /// Adam on the centre reaches the same optimum as the other searches.
+    #[test]
+    fn natural_adam_search_finds_the_thurstone_mle() {
+        use crate::algos::thurstone::ThurstoneMosteller;
+
+        let d = data();
+        let es = EsRum {
+            mode: RumMode::FixedSigma,
+            search: RumSearch::NaturalAdam,
+            ..unregularized()
+        }
+        .fit(&d)
+        .unwrap();
+        let tm = ThurstoneMosteller::default().fit(&d).unwrap();
+
+        let es: HashMap<&str, f64> = es.scores().collect();
+        let tm: HashMap<&str, f64> = tm.scores().collect();
+        for (hi, lo) in [("a", "b"), ("b", "c")] {
+            let got = (es[hi] - es[lo]) / 2.0;
+            let want = tm[hi] - tm[lo];
+            assert!((got - want).abs() < 0.02, "{hi}-{lo}: {got} vs {want}");
+        }
     }
 
     /// A single sample cannot be ranked, so the natural search refuses it;

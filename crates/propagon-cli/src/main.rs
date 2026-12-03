@@ -450,12 +450,12 @@ fn tournament_cmd() -> Command {
                 .arg(
                     Arg::new("search")
                         .long("search")
-                        .value_parser(["elitist", "natural"])
+                        .value_parser(["elitist", "natural", "natural-adam"])
                         .default_value("elitist")
                         .help(
                             "Evolution strategy: elitist blends each entity's best \
                              perturbations; natural (NES) adapts a search distribution \
-                             per entity",
+                             per entity; natural-adam adds Adam to the NES centre update",
                         ),
                 )
                 .arg(opt_def::<usize>(
@@ -2076,6 +2076,7 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
             };
             es.search = match choice(sm, "search", "elitist") {
                 "natural" => RumSearch::Natural,
+                "natural-adam" => RumSearch::NaturalAdam,
                 _ => RumSearch::Elitist,
             };
 
