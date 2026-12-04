@@ -269,8 +269,7 @@ custom_batch!(EsRum, "EsRum", RustEsRum, EsRumModel, PairwiseDataset, {
             p.mode = unit_enum(&s, "mode", "learned-sigma, fixed-sigma")?;
         }
         if let Some(s) = distribution {
-            p.distribution =
-                unit_enum(
+            p.distribution = unit_enum(
                 &s,
                 "distribution",
                 "gaussian, logistic, laplace, gumbel, empirical",
