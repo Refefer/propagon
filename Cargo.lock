@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "propagon"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 dependencies = [
  "log",
  "rand",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "propagon-cli"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 dependencies = [
  "clap",
  "indicatif",
