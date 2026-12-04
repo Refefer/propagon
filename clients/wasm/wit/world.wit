@@ -518,11 +518,10 @@ interface pairwise {
     load-borda: func(state: string) -> result<borda-model, error>;
 
     record bradley-terry-lr-params {
-        passes: option<u32>,
+        iterations: option<u32>,
         tolerance: option<f64>,
-        alpha: option<f64>,
-        decay: option<f64>,
-        thrifty: option<bool>,
+        l2: option<f64>,
+        memory: option<u32>,
     }
     resource bradley-terry-lr-model {
         algorithm: func() -> string;

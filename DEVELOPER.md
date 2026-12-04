@@ -193,7 +193,7 @@ group.
 The README catalog has a usage block for every command; this is the dense
 tuning reference for the flags that change results most.
 
-**`tournament bradley-terry-model`** — `--estimator mm` (exact MM iteration, the default) or `sgd` (logistic gradient descent: streams better, supports `--passes/--sgd-tolerance/--alpha/--decay`; `--passes` is the budget for reaching the tolerance). MM needs a connected comparison graph with no undefeated entities; mitigations built in: `--remove-total-losers`, `--create-fake-games W`, `--random-subgraph-links N`. Tighten `--tolerance` (default 1e-6) for publication-grade fits.
+**`tournament bradley-terry-model`** — `--estimator mm` (exact MM iteration, the default) or `lbfgs` (logistic regression by L-BFGS: `--lbfgs-iterations` is the budget, `--lbfgs-tolerance` the largest allowed gap in games between an entity's expected and actual wins, `--memory` the remembered steps; `--l2 > 0` adds a ridge penalty that fits data with no optimum). MM, and L-BFGS at `--l2 0`, need a connected comparison graph with no undefeated entities; mitigations built in: `--remove-total-losers`, `--create-fake-games W`, `--random-subgraph-links N`. Tighten `--tolerance` (default 1e-6) for publication-grade fits.
 
 **`tournament generalized-bradley-terry`** — `--tie-model none|davidson|rao-kupper` (default `davidson`) models draws; `--home-advantage` estimates a multiplicative edge for the side listed **first**. Fitted tie ν/θ and home γ are reported on stderr. (Handles ties natively, so it has its own `--tie-model` and no `--ties`.)
 

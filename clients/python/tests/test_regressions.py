@@ -408,18 +408,27 @@ def test_lsr_monte_carlo_runs_exactly_its_steps():
     assert len(m.scores()) == 5
 
 
-def test_bradley_terry_sgd_descends_to_the_mle():
+def test_bradley_terry_lbfgs_reaches_the_mle():
     d = _uneven_pairs()
-    sgd = pg.BradleyTerryLR().fit(d).scores()
-    mm = {k: math.log(v) for k, v in pg.BradleyTerryMM().fit(d).scores().items()}
+    lr = pg.BradleyTerryLR().fit(d).scores()
+    mm = {k: math.log(v) for k, v in pg.BradleyTerryMM(tolerance=1e-12).fit(d).scores().items()}
     centre = lambda s: {k: v - sum(s.values()) / len(s) for k, v in s.items()}
-    sgd, mm = centre(sgd), centre(mm)
-    assert max(abs(sgd[k] - mm[k]) for k in mm) < 1e-2
+    lr, mm = centre(lr), centre(mm)
+    assert max(abs(lr[k] - mm[k]) for k in mm) < 1e-6
 
 
-def test_bradley_terry_sgd_raises_when_the_budget_runs_out():
+def test_bradley_terry_lbfgs_needs_a_penalty_for_an_unbeaten_entity():
+    d = pg.PairwiseDataset()
+    d.push("a", "b", 5.0)
+    with pytest.raises(pg.NumericError, match="l2 > 0"):
+        pg.BradleyTerryLR().fit(d)
+    s = pg.BradleyTerryLR(l2=0.01).fit(d).scores()
+    assert s["a"] > s["b"] and math.isfinite(s["a"])
+
+
+def test_bradley_terry_lbfgs_raises_when_the_budget_runs_out():
     with pytest.raises(pg.NumericError, match="did not converge"):
-        pg.BradleyTerryLR(passes=10).fit(_uneven_pairs())
+        pg.BradleyTerryLR(iterations=1).fit(_uneven_pairs())
 
 
 def test_es_rum_virtual_games_bound_an_undefeated_entity():

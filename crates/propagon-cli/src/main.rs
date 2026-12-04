@@ -322,9 +322,9 @@ fn tournament_cmd() -> Command {
                 .arg(
                     Arg::new("estimator")
                         .long("estimator")
-                        .value_parser(["mm", "sgd"])
+                        .value_parser(["mm", "lbfgs"])
                         .default_value("mm")
-                        .help("mm: minorization-maximization; sgd: logistic gradient descent"),
+                        .help("mm: minorization-maximization; lbfgs: logistic regression by L-BFGS"),
                 )
                 .arg(opt_def::<usize>(
                     "iterations",
@@ -369,26 +369,25 @@ fn tournament_cmd() -> Command {
                     BradleyTerryMM::default().seed,
                 ))
                 .arg(opt_def::<usize>(
-                    "passes",
-                    "(sgd) Pass budget per period",
-                    BradleyTerryLR::default().passes,
+                    "lbfgs-iterations",
+                    "(lbfgs) Iteration budget",
+                    BradleyTerryLR::default().iterations,
                 ))
                 .arg(opt_def::<f64>(
-                    "sgd-tolerance",
-                    "(sgd) Largest score change per pass that stops the fit",
+                    "lbfgs-tolerance",
+                    "(lbfgs) Stop once every entity's expected wins are within this many games of its record",
                     BradleyTerryLR::default().tolerance,
                 ))
                 .arg(opt_def::<f64>(
-                    "alpha",
-                    "(sgd) Learning rate",
-                    BradleyTerryLR::default().alpha,
+                    "l2",
+                    "(lbfgs) Ridge penalty on the log-strengths; 0 is the maximum-likelihood fit",
+                    BradleyTerryLR::default().l2,
                 ))
-                .arg(opt_def::<f64>(
-                    "decay",
-                    "(sgd) L2 shrinkage per pass",
-                    BradleyTerryLR::default().decay,
-                ))
-                .arg(flag("thrifty", "(sgd) Sequential in-place updates")),
+                .arg(opt_def::<usize>(
+                    "memory",
+                    "(lbfgs) Recent gradient changes kept for the search direction",
+                    BradleyTerryLR::default().memory,
+                )),
         )))))
         .subcommand(with_bootstrap(with_load_state(with_ties(with_path(
             Command::new("luce-spectral-ranking")
@@ -1980,13 +1979,12 @@ fn run_tournament(algo: &str, sm: &ArgMatches) -> Result<()> {
             }
         }
         "bradley-terry-model" => match choice(sm, "estimator", "mm") {
-            "sgd" => {
+            "lbfgs" => {
                 let mut algo = BradleyTerryLR::default();
-                set(sm, "passes", &mut algo.passes);
-                set(sm, "sgd-tolerance", &mut algo.tolerance);
-                set(sm, "alpha", &mut algo.alpha);
-                set(sm, "decay", &mut algo.decay);
-                algo.thrifty = sm.get_flag("thrifty");
+                set(sm, "lbfgs-iterations", &mut algo.iterations);
+                set(sm, "lbfgs-tolerance", &mut algo.tolerance);
+                set(sm, "l2", &mut algo.l2);
+                set(sm, "memory", &mut algo.memory);
 
                 let data = ctx.pairwise()?;
                 if maybe_bootstrap(algo, &data, &ctx, sm)? {

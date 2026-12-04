@@ -86,13 +86,8 @@ fn btm_lr_build(p: BradleyTerryLrParams) -> Result<BradleyTerryLR, Error> {
     Ok(merge_params!(
         p,
         BradleyTerryLR,
-        scalar {
-            alpha,
-            decay,
-            thrifty,
-            tolerance
-        },
-        usize { passes }
+        scalar { l2, tolerance },
+        usize { iterations, memory }
     ))
 }
 fn bayes_bt_build(p: BayesianBradleyTerryParams) -> Result<BayesianBradleyTerry, Error> {
