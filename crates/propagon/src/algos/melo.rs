@@ -228,8 +228,11 @@ fn sigmoid(x: f64) -> f64 {
 /// — the sum of 2-D cross products over the k blocks. Antisymmetric in its
 /// arguments, so `omega_form(c, c) = 0`.
 fn omega_form(ca: &[f64], cb: &[f64]) -> f64 {
-    ca.chunks_exact(2)
-        .zip(cb.chunks_exact(2))
+    let (ca, _) = ca.as_chunks::<2>();
+    let (cb, _) = cb.as_chunks::<2>();
+
+    ca.iter()
+        .zip(cb)
         .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
         .sum()
 }
