@@ -8,7 +8,6 @@ use propagon::algos::{
     PageRankModel as CorePageRank,
 };
 
-use crate::Component;
 use crate::datasets::GraphData;
 use crate::enums::{sink, source_budget, teleport, unit_enum};
 use crate::wit::datasets::GraphDatasetBorrow;
@@ -21,6 +20,7 @@ use crate::wit::graph::{
     PageRankModelBorrow, PageRankParams,
 };
 use crate::wit::types::Error;
+use crate::Component;
 
 batch_model!(PageRankMod, GuestPageRankModel, CorePageRank);
 batch_model!(HitsMod, GuestHitsModel, CoreHits);
@@ -58,7 +58,12 @@ fn bi_rank_build(p: BiRankParams) -> Result<BiRank, Error> {
     Ok(merge_params!(
         p,
         BiRank,
-        scalar { alpha, beta, seed, tolerance },
+        scalar {
+            alpha,
+            beta,
+            seed,
+            tolerance
+        },
         usize { iterations }
     ))
 }

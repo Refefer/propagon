@@ -26,8 +26,8 @@ run win-rate              win-rate --confidence-interval 0.95
 run elo                   elo
 run glicko2               glicko2
 run bradley-terry-mm      bradley-terry-model --estimator mm
-run bradley-terry-sgd     bradley-terry-model --estimator sgd
-run luce-spectral-ranking luce-spectral-ranking --steps 20
+run bradley-terry-lbfgs   bradley-terry-model --estimator lbfgs
+run luce-spectral-ranking luce-spectral-ranking
 run rank-centrality       rank-centrality
 run random-utility-model  random-utility-model --passes 100
 run kemeny                kemeny --passes 5

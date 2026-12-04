@@ -18,18 +18,18 @@ run() { # run <name> <algo...>
   "$BIN" graph "$@" "$DATA" > "out/$name.scores"
 }
 
-run page-rank        page-rank --iterations 30
-run page-rank-all    page-rank --iterations 30 --sink-dispersion all
+run page-rank        page-rank
+run page-rank-all    page-rank --sink-dispersion all
 run hits             hits
 run katz             katz-centrality --alpha 0.05
 run degree-in        degree
 run degree-total     degree --direction total
 run k-core           k-core
-run birank           birank
+run birank           birank --iterations 5000
 run leader-rank      leader-rank
 run harmonic         harmonic
 run harmonic-out     harmonic --direction out
-run ppr-14th-century page-rank --iterations 30 --seeds 14th_century
+run ppr-14th-century page-rank --seeds 14th_century
 
 # Split the graph into connected components (writes articles.0, ...).
 "$BIN" graph components --min-graph-size 5 "$DATA"
