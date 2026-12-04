@@ -431,7 +431,7 @@ Doc-comment examples may use `unwrap()` (rustdoc convention; not linted).
 
 ## Releases and roadmap
 
-Versioning is workspace-wide (`3.0.0-alpha.1`); MSRV 1.88 (let-chains). CI
+Versioning is workspace-wide (`3.0.0-alpha.2`); MSRV 1.88 (let-chains). CI
 (`.github/workflows/ci.yml`) runs the same gate as above on stable.
 
 Milestones (PRD §10): **M3** Python bindings (PyO3/maturin, abi3 wheels) — landed

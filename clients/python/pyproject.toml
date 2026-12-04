@@ -4,8 +4,8 @@ build-backend = "maturin"
 
 [project]
 name = "propagon"
-# PEP 440 spelling of the workspace version 3.0.0-alpha.1.
-version = "3.0.0a1"
+# PEP 440 spelling of the workspace version 3.0.0-alpha.2.
+version = "3.0.0a2"
 description = "Ranking from revealed preferences: Bradley-Terry, Elo, Glicko-2, PageRank, bandits, and more"
 readme = "README.md"
 requires-python = ">=3.9"

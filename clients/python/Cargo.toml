@@ -7,7 +7,7 @@
 # never published to crates.io.
 [package]
 name = "propagon-python"
-version = "3.0.0-alpha.1"
+version = "3.0.0-alpha.2"
 authors = ["Andrew Stanton <refefer@gmail.com>"]
 edition = "2024"
 rust-version = "1.88"
