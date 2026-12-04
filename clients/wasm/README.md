@@ -75,6 +75,24 @@ Parameters are plain objects; omit a field to take the core default
 See [`examples/`](examples) (runnable on Node 24+ via type stripping, e.g.
 `node examples/tournament.ts` after `npm run build`).
 
+## Browser demo
+
+`demo/` is a static page that loads the component in a Web Worker and fits a
+ranking from games typed into a text box:
+
+```sh
+npm run build
+npm run demo              # assembles demo/vendor, then serves on a free port
+npm run demo -- 8080      # or on a port you choose
+```
+
+The jco output imports `@bytecodealliance/preview2-shim` by bare specifier, and
+a module worker cannot use an import map, so `scripts/demo.mjs` copies the
+shim's browser build into `demo/vendor` and rewrites those imports to relative
+paths. With a bundler you can skip that step. The download is about 0.7 MB
+gzipped (wasm 554 KB, glue 138 KB). A fit cannot be interrupted from inside the
+component; the page cancels one by terminating the worker and starting another.
+
 ## Threading
 
 The component is **single-threaded**. See [THREADING.md](THREADING.md) for why,

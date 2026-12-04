@@ -19,6 +19,7 @@
     "build:wasm": "cargo component build --release",
     "build:js": "node scripts/transpile.mjs",
     "build": "npm run build:wasm && npm run build:js",
+    "demo": "node scripts/demo.mjs --serve",
     "test": "vitest run"
   },
   "devDependencies": {
