@@ -43,11 +43,10 @@ model_class!(
     propagon::algos::BtmLrModel
 );
 scalar_batch!(BradleyTerryLR, "BradleyTerryLR", RustBradleyTerryLR, BtmLrModel, PairwiseDataset, {
-    passes: usize,
+    iterations: usize,
     tolerance: f64,
-    alpha: f64,
-    decay: f64,
-    thrifty: bool,
+    l2: f64,
+    memory: usize,
 });
 
 model_class!(

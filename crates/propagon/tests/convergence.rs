@@ -254,37 +254,13 @@ fn es_rum_natural_search_reaches_the_optimum() -> TestResult {
     })
 }
 
-/// Logistic SGD reaches the maximum only with its shrinkage off: the
-/// default `decay` pulls every score toward zero, so the default fit is a
-/// (lightly) penalized one, not the maximum-likelihood one.
+/// Logistic regression by L-BFGS reaches the maximum on all four designs
+/// inside its default budget, including the ring and the chain, where
+/// information has to travel many links.
 #[test]
-fn bradley_terry_sgd_reaches_the_optimum_without_decay() -> TestResult {
-    let algo = BradleyTerryLR {
-        decay: 0.0,
-        ..Default::default()
-    };
-
-    for (name, design) in [("complete", Design::complete()), ("star", Design::star())] {
-        let model = algo.fit(&design.records(logistic))?;
-        let err = design.max_error(&model, Scale::Natural)?;
-        assert!(err < 1e-4, "bt-sgd on {name}: off by {err:.3e}");
-    }
-
-    Ok(())
-}
-
-/// The same on all four designs. It passes, but the ring and the chain
-/// need hundreds of thousands of passes — the default budget of 100,000
-/// errors out on both.
-#[test]
-#[ignore = "slow (about a minute): bt-sgd needs 400,000 passes on a ring or chain"]
-fn bradley_terry_sgd_reaches_the_optimum_on_slow_graphs() -> TestResult {
-    let algo = BradleyTerryLR {
-        passes: 400_000,
-        decay: 0.0,
-        ..Default::default()
-    };
-    assert_recovers("bt-sgd", logistic, Scale::Natural, 1e-3, |d| algo.fit(d))
+fn bradley_terry_lbfgs_reaches_the_optimum() -> TestResult {
+    let algo = BradleyTerryLR::default();
+    assert_recovers("bt-lbfgs", logistic, Scale::Natural, 1e-6, |d| algo.fit(d))
 }
 
 /// Iterated LSR converges to the Bradley-Terry maximum (Maystre &
@@ -346,7 +322,7 @@ fn likelihood_fitters_refuse_an_undefeated_entity() {
 
     assert!(ThurstoneMosteller::default().fit(&d).is_err(), "thurstone");
     assert!(ILsr::default().fit(&d).is_err(), "i-lsr");
-    assert!(BradleyTerryLR::default().fit(&d).is_err(), "bt-sgd");
+    assert!(BradleyTerryLR::default().fit(&d).is_err(), "bt-lbfgs");
 }
 
 // ---------------------------------------------------------------------------

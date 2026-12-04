@@ -43,6 +43,7 @@ describe("phase-3 pairwise coverage", () => {
   const fits: Array<[string, (d: any) => any]> = [
     ["bradley-terry-mm", (d) => pairwise.fitBradleyTerryMm({}, d)],
     ["bradley-terry-lr", (d) => pairwise.fitBradleyTerryLr({}, d)],
+    ["bradley-terry-lr with a penalty", (d) => pairwise.fitBradleyTerryLr({ l2: 0.01 }, d)],
     ["bayesian-bradley-terry", (d) => pairwise.fitBayesianBradleyTerry({}, d)],
     ["colley", (d) => pairwise.fitColley({}, d)],
     ["massey", (d) => pairwise.fitMassey({}, d)],

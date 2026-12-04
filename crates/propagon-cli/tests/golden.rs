@@ -144,15 +144,16 @@ fn btm_mm_matches_golden() -> TestResult {
     assert_tier_t(&["tournament", "bradley-terry-model"], "btm-mm.out", 1e-4)
 }
 
-/// v1 stopped its descent after 10 passes, well short of the optimum v2
-/// runs to, so the values differ by design; the ranking must not.
+/// v1 stopped a gradient descent after 10 passes, well short of the optimum
+/// the L-BFGS fit runs to, so the values differ by design; the ranking must
+/// not.
 #[test]
 fn btm_lr_rank_correlates_with_golden() -> TestResult {
     let got = parse(&run(&[
         "tournament",
         "bradley-terry-model",
         "--estimator",
-        "sgd",
+        "lbfgs",
     ])?)?;
     let want = golden("btm-lr.out")?;
     assert_eq!(got.len(), want.len(), "btm-lr.out: entity count");

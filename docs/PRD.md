@@ -259,7 +259,7 @@ backward-compatibility requirements). Subcommands are grouped by input shape:
 - **FR-7.1** `propagon tournament <algo> <path>` — game rankers over
   `side1<TAB>side2<TAB>threshold[<TAB>count]` rows (signed threshold:
   margin for side 1, negative for side 2, zero for a tie): `win-rate`, `elo`, `glicko2`,
-  `bradley-terry-model` (one command; `--estimator mm|sgd` selects the
+  `bradley-terry-model` (one command; `--estimator mm|lbfgs` selects the
   fitting method), `luce-spectral-ranking`, `rank-centrality`,
   `random-utility-model`, `kemeny`, `borda-count`, `copeland`. Names are
   spelled out for readability; short visible aliases exist (`rate`, `btm`,

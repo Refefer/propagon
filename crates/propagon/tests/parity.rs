@@ -257,9 +257,9 @@ fn lsr_power_method_matches_v1_golden() -> TestResult {
     Ok(())
 }
 
-/// Gradient descent and MM fit the same Bradley-Terry likelihood, so the
-/// descended log-strengths must match the log of the MM strengths once both
-/// are centered (the SGD's tiny L2 shrinkage accounts for the slack).
+/// L-BFGS and MM fit the same Bradley-Terry likelihood, so the L-BFGS
+/// log-strengths must match the log of the MM strengths once both are
+/// centered (MM's own stopping tolerance accounts for the slack).
 ///
 /// v1's `btm-lr.out` cannot serve as the reference here: v1 stopped after
 /// 10 passes, about a sixth of the way to this optimum. The CLI golden
@@ -267,7 +267,7 @@ fn lsr_power_method_matches_v1_golden() -> TestResult {
 #[test]
 fn btm_lr_converges_to_the_bradley_terry_mle() -> TestResult {
     let data = baseball()?;
-    let sgd = propagon::algos::BradleyTerryLR::default().fit(&data)?;
+    let lbfgs = propagon::algos::BradleyTerryLR::default().fit(&data)?;
     let mm = BradleyTerryMM::default().fit(&data)?;
 
     let centered = |scores: Vec<(&str, f64)>| -> HashMap<String, f64> {
@@ -277,7 +277,7 @@ fn btm_lr_converges_to_the_bradley_terry_mle() -> TestResult {
             .map(|(n, s)| (n.to_string(), s - mean))
             .collect()
     };
-    let descended = centered(sgd.scores().collect());
+    let descended = centered(lbfgs.scores().collect());
     let maximized = centered(mm.scores().map(|(n, pi)| (n, pi.ln())).collect());
     assert_eq!(descended.len(), maximized.len());
 
@@ -285,7 +285,7 @@ fn btm_lr_converges_to_the_bradley_terry_mle() -> TestResult {
         let want = maximized
             .get(name)
             .ok_or_else(|| format!("mm has no strength for {name}"))?;
-        assert!((s - want).abs() < 5e-3, "{name}: sgd {s} vs mm {want}");
+        assert!((s - want).abs() < 1e-4, "{name}: lbfgs {s} vs mm {want}");
     }
 
     Ok(())

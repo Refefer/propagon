@@ -388,6 +388,19 @@ Imagine you're running a chess tournament with 16 players and need a final ranki
 propagon tournament bradley-terry-model --estimator mm --tolerance 1e-8 chess-tournament.csv
 ```
 
+The `lbfgs` estimator fits the same model as logistic regression with a
+quasi-Newton solver. It stops once every entity's expected wins are within
+`--lbfgs-tolerance` games of its record, and reaches the same optimum as `mm`,
+usually in far fewer sweeps on large or poorly mixed data. `--l2` adds a ridge
+penalty on the log-strengths (a Gaussian prior of variance `1 / l2`): the
+default `0` is the maximum-likelihood fit and fails fast when no optimum exists
+(an unbeaten or winless entity, or groups that never met), while a small value
+such as `1e-3` gives a finite fit on any data.
+
+```bash
+propagon tournament bradley-terry-model --estimator lbfgs --l2 0.001 chess-tournament.csv
+```
+
 **Library usage**
 
 ```rust
@@ -2863,7 +2876,7 @@ Propagon reads plain-text input files. Every algorithm accepts the format that m
 
 ### Tournament games
 
-Used by: **every `propagon tournament` algorithm** — Win Rate, Bradley-Terry (MM/SGD, Bayesian, Generalized, Team, Covariate), Thurstone-Mosteller, Random Utility, Elo (and margin-of-victory Elo), Glicko-2, Luce Spectral Ranking, I-LSR, Rank Centrality, Keener, HodgeRank, Massey, Colley, Offense-Defense, Borda, Copeland, Kemeny, SerialRank, Random Walker, Whole-History Rating, mElo, Nash averaging, Blade-Chest.
+Used by: **every `propagon tournament` algorithm** — Win Rate, Bradley-Terry (MM/L-BFGS, Bayesian, Generalized, Team, Covariate), Thurstone-Mosteller, Random Utility, Elo (and margin-of-victory Elo), Glicko-2, Luce Spectral Ranking, I-LSR, Rank Centrality, Keener, HodgeRank, Massey, Colley, Offense-Defense, Borda, Copeland, Kemeny, SerialRank, Random Walker, Whole-History Rating, mElo, Nash averaging, Blade-Chest.
 
 **Format:** one game per line, **tab-separated** fields: `side1<TAB>side2<TAB>threshold[<TAB>count]`. Each side is a roster of **space-separated** player names. The signed `threshold` carries both winner and margin: `> 0` means side 1 won by that much, `< 0` means side 2 won, `0` is a tie. The optional 4th field is a repeat count (default 1). A blank line marks a rating-period boundary (used when a command takes `--groups-are-separate`).
 
@@ -3037,7 +3050,7 @@ To continue where you left off, pass `--load-state` with the same file along wit
 
 ## Iteration budgets and convergence
 
-Algorithms that iterate to a tolerance (Bradley-Terry by MM or SGD, Plackett-Luce, Thurstone-Mosteller, Luce Spectral Ranking's power method, I-LSR, Whole-History Rating, the Generalized/Team/Covariate/Crowd Bradley-Terry variants, Rank Centrality, SerialRank, Offense-Defense, Keener, Random Walker, PageRank, BiRank, HITS, Katz, LeaderRank, MC4, and the conjugate-gradient solves behind Colley, Massey and HodgeRank) treat `--iterations` (or `--steps`, `--passes`) as a budget, not a stopping point. If the budget runs out before `--tolerance` is met, the run fails with a numerical error rather than returning the unfinished estimate — an unconverged result depends on the budget and is not the fit. When that happens, raise `--iterations`, loosen `--tolerance`, or check the data: separable inputs (a side that never loses) and nearly disconnected graphs have no finite optimum to converge to.
+Algorithms that iterate to a tolerance (Bradley-Terry by MM or L-BFGS, Plackett-Luce, Thurstone-Mosteller, Luce Spectral Ranking's power method, I-LSR, Whole-History Rating, the Generalized/Team/Covariate/Crowd Bradley-Terry variants, Rank Centrality, SerialRank, Offense-Defense, Keener, Random Walker, PageRank, BiRank, HITS, Katz, LeaderRank, MC4, and the conjugate-gradient solves behind Colley, Massey and HodgeRank) treat `--iterations` (or `--steps`, `--passes`) as a budget, not a stopping point. If the budget runs out before `--tolerance` is met, the run fails with a numerical error rather than returning the unfinished estimate — an unconverged result depends on the budget and is not the fit. When that happens, raise `--iterations`, loosen `--tolerance`, or check the data: separable inputs (a side that never loses) and nearly disconnected graphs have no finite optimum to converge to.
 
 Two groups are deliberately different. Sampling and search methods have no fixed point to settle on and run exactly the number of steps you ask for: Luce Spectral Ranking's Monte Carlo walks, the random-utility evolution strategy (whose pass count sets its cooling schedule), and the Kemeny and Mallows searches. Nash averaging returns its best point at the budget together with a certified duality gap, which is the number to check.
 
@@ -3077,7 +3090,7 @@ Two groups are deliberately different. Sampling and search methods have no fixed
 - mElo `--lr-rating` is 0.1 (was 16); ratings are on the natural-log scale.
 - PageRank and BiRank run to a tolerance (`--tolerance`, defaults 1e-12 and 1e-10) within a budget of 1,000 iterations; they used to run exactly 10.
 - Luce Spectral Ranking's power method runs to `--tolerance` (default 1e-10) within a budget of 10,000 lazy half-steps; it used to run exactly 10 full steps.
-- Bradley-Terry SGD descends until no score moves by `--sgd-tolerance` (default 1e-8) within a budget of 100,000 passes; it used to run exactly 10, which left scores far short of the optimum.
+- Bradley-Terry's gradient-descent estimator is replaced by L-BFGS: `--estimator sgd` is now `--estimator lbfgs`, and `--passes`, `--sgd-tolerance`, `--alpha`, `--decay` and `--thrifty` give way to `--lbfgs-iterations`, `--lbfgs-tolerance`, `--l2` and `--memory` (library, Python and wasm: `iterations`, `tolerance`, `l2`, `memory`). The tolerance is now in games (expected wins against the record), periods are pooled, and without `--l2` the fit refuses data that has no optimum instead of running out its budget. Saved `btm-lr` states carry the new settings.
 - Crowd Bradley-Terry `--iterations` is 10,000 (was 200).
 
 ## See also
