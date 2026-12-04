@@ -13,7 +13,7 @@ enough that every algorithm has something to say.
 | `win-rate` | Wilson upper bound on win probability — the honest counting baseline |
 | `elo` | online ratings; order-dependent by design |
 | `glicko2` | rating, deviation, and a 95% interval per team |
-| `bradley-terry-mm` / `-sgd` | maximum-likelihood strengths (normalized) |
+| `bradley-terry-mm` / `-lbfgs` | maximum-likelihood strengths (normalized) |
 | `bayes-bt` | BT posterior mean with a credible interval per team |
 | `luce-spectral-ranking`, `rank-centrality` | spectral one-shot BT estimates |
 | `random-utility-model` | (μ, σ) per team — "good but erratic" is visible |

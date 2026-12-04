@@ -8,7 +8,7 @@ override with `PROPAGON_BIN`). Outputs land in each directory's `out/`
 
 | directory | input shape | file format | algorithms |
 |---|---|---|---|
-| [`tournament/`](tournament/) | pairwise outcomes (2018 MLB season) | `winner loser [weight]` | win-rate, elo, glicko2, bradley-terry (mm/sgd), bayesian-bt, lsr, rank-centrality, rum, kemeny, borda, copeland, massey, colley, keener, hodge-rank |
+| [`tournament/`](tournament/) | pairwise outcomes (2018 MLB season) | `winner loser [weight]` | win-rate, elo, glicko2, bradley-terry (mm/lbfgs), bayesian-bt, lsr, rank-centrality, rum, kemeny, borda, copeland, massey, colley, keener, hodge-rank |
 | [`rankings/`](rankings/) | full/partial rankings (F1 2024 season) | one ballot per line, best first | plackett-luce, mc4, borda-count, kemeny |
 | [`matchups/`](matchups/) | multi-team ranked matches (SC2 2v2 circuit, F1 as FFA) | teams `\|`-separated best-first, `=` ties | weng-lin (openskill) |
 | [`crowd/`](crowd/) | annotator-tagged votes | `annotator winner loser [weight]` | crowd-bt |
