@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>propagon in the browser</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d2126; --muted: #667080;
+    --line: #dcd9d0; --accent: #1f6f5c; --accent-ink: #ffffff;
+    --bar: #9fd3c3; --bad: #b3261e;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171a; --panel: #1c2024; --ink: #e7e9ec; --muted: #98a2b0;
+      --line: #2e343b; --accent: #5cc4a8; --accent-ink: #0d1512;
+      --bar: #23594b; --bad: #ff8a80;
+    }
+  }
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1040px; margin: 0 auto; padding: 28px 16px 48px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; letter-spacing: -0.01em; }
+  p.lede { margin: 0 0 20px; color: var(--muted); max-width: 62ch; }
+  .grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 16px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  section {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 16px;
+  }
+  h2 {
+    font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--muted); margin: 0 0 10px; font-weight: 600;
+  }
+  label { display: block; font-size: 0.85rem; color: var(--muted); margin: 12px 0 4px; }
+  textarea, select, button { font: inherit; color: inherit; }
+  textarea {
+    width: 100%; height: 260px; resize: vertical; padding: 10px;
+    font: 13px/1.45 var(--mono); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px;
+  }
+  select {
+    width: 100%; padding: 8px; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button {
+    padding: 8px 14px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--bg);
+  }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #status { font: 13px/1.5 var(--mono); color: var(--muted); min-height: 3em; margin: 0 0 10px; white-space: pre-wrap; }
+  #status.bad { color: var(--bad); }
+  .scroll { max-height: 520px; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th {
+    position: sticky; top: 0; background: var(--panel); text-align: left;
+    font-size: 0.78rem; color: var(--muted); font-weight: 600;
+    padding: 4px 8px; border-bottom: 1px solid var(--line);
+  }
+  td { padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  td.rank { color: var(--muted); width: 3em; }
+  td.score { text-align: right; font-family: var(--mono); font-size: 13px; width: 7em; }
+  td.bar { width: 40%; }
+  td.bar span { display: block; height: 10px; border-radius: 3px; background: var(--bar); min-width: 2px; }
+  .hint { font-size: 0.8rem; color: var(--muted); margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>propagon in the browser</h1>
+  <p class="lede">The ranking library compiled to a WebAssembly component, loaded in a
+  Web Worker. Nothing leaves this page: the fit runs locally.</p>
+
+  <div class="grid">
+    <section>
+      <h2>Games</h2>
+      <textarea id="games" spellcheck="false" aria-label="Games, one per line"></textarea>
+      <p class="hint">One result per line: <code>winner, loser</code> or
+      <code>winner, loser, count</code>.</p>
+
+      <label for="algorithm">Algorithm</label>
+      <select id="algorithm">
+        <option value="bradley-terry">Bradley-Terry (MM)</option>
+        <option value="thurstone-mosteller">Thurstone-Mosteller</option>
+        <option value="colley">Colley</option>
+        <option value="elo">Elo</option>
+        <option value="glicko-2">Glicko-2</option>
+        <option value="es-rum-fixed">ES-RUM, fixed sigma</option>
+        <option value="es-rum">ES-RUM, learned sigma</option>
+        <option value="es-rum-empirical">ES-RUM, empirical distribution (slow)</option>
+      </select>
+
+      <div class="row">
+        <button class="primary" id="fit" disabled>Fit ranking</button>
+        <button id="cancel" disabled>Cancel</button>
+        <button id="sample">Small league</button>
+        <button id="large">300 players, 30,000 games</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Ranking</h2>
+      <p id="status" role="status">Loading the WebAssembly component…</p>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>#</th><th>Entity</th><th></th><th style="text-align:right">Score</th></tr></thead>
+          <tbody id="ranking"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const status = (text, bad = false) => {
+  $("status").textContent = text;
+  $("status").classList.toggle("bad", bad);
+};
+
+const SAMPLE = `sharks, bears, 7
+bears, sharks, 3
+sharks, wolves, 8
+wolves, sharks, 2
+bears, wolves, 6
+wolves, bears, 4
+wolves, otters, 7
+otters, wolves, 3
+bears, otters, 8
+otters, bears, 2
+sharks, otters, 9
+otters, sharks, 1
+herons, otters, 4
+otters, herons, 6
+herons, wolves, 2
+wolves, herons, 8`;
+
+// Seeded so the large example is the same on every visit.
+const generator = (seed) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+const large = () => {
+  const random = generator(2019);
+  const players = 300;
+  const skill = Array.from({ length: players }, () => 2 * (random() + random() + random() - 1.5));
+  const name = (i) => `p${String(i + 1).padStart(3, "0")}`;
+  const tally = new Map();
+
+  for (let g = 0; g < 30000; g++) {
+    const a = Math.floor(random() * players);
+    let b = Math.floor(random() * (players - 1));
+    if (b >= a) b += 1;
+    const aWins = random() < 1 / (1 + Math.exp(skill[b] - skill[a]));
+    const key = aWins ? `${name(a)}, ${name(b)}` : `${name(b)}, ${name(a)}`;
+    tally.set(key, (tally.get(key) ?? 0) + 1);
+  }
+
+  return [...tally].map(([pair, count]) => `${pair}, ${count}`).join("\n");
+};
+
+const parse = (text) => {
+  const rows = [];
+  for (const [index, raw] of text.split("\n").entries()) {
+    const line = raw.trim();
+    if (line === "") continue;
+    const [winner, loser, count = "1"] = line.split(",").map((part) => part.trim());
+    const weight = Number(count);
+    if (!winner || !loser || !Number.isFinite(weight) || weight <= 0) {
+      throw new Error(`line ${index + 1} is not "winner, loser[, count]": ${line}`);
+    }
+    rows.push([winner, loser, weight]);
+  }
+  if (rows.length === 0) throw new Error("no games entered");
+  return rows;
+};
+
+const render = (scores) => {
+  const values = scores.map(([, score]) => score);
+  const low = Math.min(...values);
+  const span = Math.max(...values) - low || 1;
+  const body = $("ranking");
+  body.replaceChildren(
+    ...scores.map(([name, score], i) => {
+      const row = document.createElement("tr");
+      const cell = (className, text) => {
+        const td = document.createElement("td");
+        td.className = className;
+        td.textContent = text;
+        row.append(td);
+        return td;
+      };
+      cell("rank", i + 1);
+      cell("", name);
+      const bar = document.createElement("span");
+      bar.style.width = `${(100 * (score - low)) / span}%`;
+      cell("bar", "").append(bar);
+      cell("score", Math.abs(score) >= 100 ? score.toFixed(1) : score.toFixed(4));
+      return row;
+    }),
+  );
+};
+
+let worker;
+let loadMs = 0;
+let pending = { id: 0, timer: 0, games: 0 };
+
+const busy = (fitting) => {
+  $("fit").disabled = fitting;
+  $("cancel").disabled = !fitting;
+};
+
+const start = () => {
+  worker = new Worker("./worker.js", { type: "module" });
+  worker.onerror = (event) => status(`The worker failed to start: ${event.message}`, true);
+
+  worker.onmessage = ({ data }) => {
+    if (data.ready) {
+      loadMs = data.loadMs;
+      $("fit").disabled = false;
+      status(`Component ready in ${loadMs.toFixed(0)} ms.`);
+      return;
+    }
+    if (data.id !== pending.id) return;
+    clearInterval(pending.timer);
+    busy(false);
+    if (data.error) {
+      $("ranking").replaceChildren();
+      status(data.error, true);
+      return;
+    }
+    render(data.scores);
+    status(
+      `${data.scores.length} entities from ${pending.games} games\n` +
+        `fit ${data.fitMs.toFixed(1)} ms · component load ${loadMs.toFixed(0)} ms`,
+    );
+  };
+};
+
+start();
+
+// A running fit cannot be interrupted from inside the component, so cancelling
+// discards the worker and loads a fresh one.
+$("cancel").addEventListener("click", () => {
+  clearInterval(pending.timer);
+  pending = { ...pending, id: pending.id + 1 };
+  worker.terminate();
+  $("cancel").disabled = true;
+  status("Cancelled. Reloading the component…");
+  start();
+});
+
+$("fit").addEventListener("click", () => {
+  let rows;
+  try {
+    rows = parse($("games").value);
+  } catch (error) {
+    status(error.message, true);
+    return;
+  }
+  const began = performance.now();
+  const games = rows.reduce((sum, row) => sum + row[2], 0);
+  busy(true);
+  // The ticking clock runs on the main thread, showing it is not blocked.
+  const timer = setInterval(
+    () => status(`Fitting… ${((performance.now() - began) / 1000).toFixed(1)} s`),
+    100,
+  );
+  pending = { id: pending.id + 1, timer, games };
+  worker.postMessage({ id: pending.id, algorithm: $("algorithm").value, rows });
+});
+
+$("sample").addEventListener("click", () => { $("games").value = SAMPLE; });
+$("large").addEventListener("click", () => { $("games").value = large(); });
+$("games").value = SAMPLE;
+</script>
+</body>
+</html>
