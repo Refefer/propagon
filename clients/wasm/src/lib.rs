@@ -6,8 +6,9 @@
 //! touches the filesystem, so the component has no ambient capabilities.
 
 // Generated guest bindings (cargo-component / wit-bindgen). Exempt from the
-// crate's lints — including the no-panic/no-unwrap restriction gate — since the
-// codegen is not ours to change.
+// crate's lints — including the no-panic/no-unwrap restriction gate — and from
+// rustfmt, since the codegen is not ours to change.
+#[rustfmt::skip]
 #[allow(warnings)]
 #[allow(
     clippy::all,

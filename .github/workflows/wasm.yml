@@ -34,6 +34,12 @@ jobs:
         with:
           workspaces: clients/wasm
       - run: cargo fmt --all --check
+      - name: Install cargo-component
+        run: cargo install cargo-component --locked
+      # src/bindings.rs is generated and not checked in; clippy cannot
+      # compile the crate without it.
+      - name: Generate the guest bindings
+        run: cargo component bindings
       # The component is its own workspace; the core CI never lints it, so the
       # no-panic-across-FFI gate is enforced here, against the wasm target.
       - run: cargo clippy --target wasm32-wasip2 --all-targets -- -D warnings
