@@ -387,6 +387,15 @@ impl RankingsDataset {
         self.inner.push_ranking(items).map_py()
     }
 
+    /// Lowers every ballot to its implied pairs: one win, at weight 1, for
+    /// each pair of items the ballot ranks. This is the input the pairwise
+    /// algorithms (Kemeny, Copeland, ...) take for ballots.
+    fn to_pairwise(&self) -> PairwiseDataset {
+        PairwiseDataset {
+            inner: self.inner.to_pairwise(),
+        }
+    }
+
     /// Number of distinct entities seen so far.
     fn n_entities(&self) -> usize {
         self.inner.n_entities()

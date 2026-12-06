@@ -203,11 +203,13 @@ macro_rules! scalar_online {
 }
 
 /// A batch algorithm with scalar params over dataset `$data`, producing model
-/// `$model`.
+/// `$model`. Optional `extras { … }` splice further methods into the same
+/// `#[pymethods]` impl, for fits the `Ranker` trait does not cover.
 macro_rules! scalar_batch {
     (
         $name:ident, $py:literal, $rust:ty, $model:ident, $data:ty,
         { $($field:ident : $fty:ty),* $(,)? }
+        $(, extras { $($extra:tt)* })?
     ) => {
         #[doc = concat!("The ", $py, " algorithm (batch).")]
         #[pyclass(name = $py, module = "propagon._propagon")]
@@ -269,6 +271,8 @@ macro_rules! scalar_batch {
                     )?;
                     Ok($model { inner })
                 }
+
+                $($($extra)*)?
             }
         }
     };

@@ -17,9 +17,10 @@ use propagon::algos::{
 };
 
 use crate::Component;
-use crate::datasets::PairwiseData;
+use crate::datasets::{PairwiseData, RankingsData};
 use crate::enums::{dueling_policy, kemeny_passes, rum_population, unit_enum};
-use crate::wit::datasets::PairwiseDatasetBorrow;
+use crate::errors::MapWit;
+use crate::wit::datasets::{PairwiseDatasetBorrow, RankingsDatasetBorrow};
 use crate::wit::pairwise::*;
 use crate::wit::types::Error;
 
@@ -350,6 +351,25 @@ impl Guest for Component {
         fit_borda,
         load_borda
     );
+
+    fn fit_borda_rankings(data: RankingsDatasetBorrow<'_>) -> Result<BordaModel, Error> {
+        let ds = data.get::<RankingsData>();
+        let m = Borda::default().fit_rankings(&ds.0.borrow()).map_wit()?;
+
+        Ok(BordaModel::new(BordaMod(m)))
+    }
+
+    fn fit_i_lsr_rankings(
+        params: ILsrParams,
+        data: RankingsDatasetBorrow<'_>,
+    ) -> Result<ILsrModel, Error> {
+        let ds = data.get::<RankingsData>();
+        let m = i_lsr_build(params)?
+            .fit_rankings(&ds.0.borrow())
+            .map_wit()?;
+
+        Ok(ILsrModel::new(ILsrMod(m)))
+    }
     batch_algo!(
         BradleyTerryLrModel,
         BtmLrMod,

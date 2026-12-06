@@ -136,6 +136,10 @@ interface datasets {
         n-entities: func() -> u32;
         len: func() -> u32;
         is-empty: func() -> bool;
+        /// Lowers every ballot to its implied pairs: one win, at weight 1,
+        /// for each pair of items the ballot ranks. This is the input the
+        /// pairwise algorithms (Kemeny, Copeland, ...) take for ballots.
+        to-pairwise: func() -> pairwise-dataset;
     }
 
     /// State/reward episodes (the trajectory / value-estimation shape).
@@ -473,7 +477,7 @@ interface graph {
 
 interface pairwise {
     use types.{error, scores-bulk, kemeny-passes};
-    use datasets.{pairwise-dataset};
+    use datasets.{pairwise-dataset, rankings-dataset};
 
     /// Comparison policy for the dueling bandit.
     variant dueling-policy {
@@ -515,6 +519,9 @@ interface pairwise {
     }
 
     fit-borda: func(data: borrow<pairwise-dataset>) -> result<borda-model, error>;
+    /// Positional Borda on ballots: an item at 0-based position `p` of a
+    /// ballot of `m` items earns `m - 1 - p` points.
+    fit-borda-rankings: func(data: borrow<rankings-dataset>) -> result<borda-model, error>;
     load-borda: func(state: string) -> result<borda-model, error>;
 
     record bradley-terry-lr-params {
@@ -619,6 +626,9 @@ interface pairwise {
         save-state: func() -> result<string, error>;
     }
     fit-i-lsr: func(params: i-lsr-params, data: borrow<pairwise-dataset>) -> result<i-lsr-model, error>;
+    /// The Plackett-Luce maximum-likelihood fit on ballots, where a ballot
+    /// of `m` items is `m - 1` successive choices among the items left.
+    fit-i-lsr-rankings: func(params: i-lsr-params, data: borrow<rankings-dataset>) -> result<i-lsr-model, error>;
     fit-warm-i-lsr: func(params: i-lsr-params, data: borrow<pairwise-dataset>, init: borrow<i-lsr-model>) -> result<i-lsr-model, error>;
     load-i-lsr: func(state: string) -> result<i-lsr-model, error>;
 

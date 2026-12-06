@@ -16,7 +16,7 @@ use propagon::algos::{
     WinRate as RustWinRate,
 };
 
-use crate::datasets::PairwiseDataset;
+use crate::datasets::{PairwiseDataset, RankingsDataset};
 use crate::enums::{DuelingPolicy, KemenyPasses, RumPopulation, unit_enum};
 
 // --- scalar-param batch algorithms ---
@@ -88,6 +88,15 @@ scalar_batch!(ILsr, "ILsr", RustILsr, ILsrModel, PairwiseDataset, {
     outer: usize,
     inner_steps: usize,
     tolerance: f64,
+}, extras {
+    /// The Plackett-Luce maximum-likelihood fit on ballots, where a ballot
+    /// of `m` items is `m - 1` successive choices among the items left.
+    fn fit_rankings(&self, py: Python<'_>, data: &RankingsDataset) -> PyResult<ILsrModel> {
+        let algo = &self.inner;
+        let d = &data.inner;
+        let inner = crate::errors::MapPy::map_py(py.detach(|| algo.fit_rankings(d)))?;
+        Ok(ILsrModel { inner })
+    }
 });
 
 model_class!(
@@ -166,7 +175,24 @@ scalar_batch!(Whr, "Whr", RustWhr, WhrModel, PairwiseDataset, {
 // --- no-param batch algorithms ---
 
 model_class!(BordaModel, "BordaModel", propagon::algos::BordaModel);
-nofield_batch!(Borda, "Borda", RustBorda, BordaModel, PairwiseDataset);
+custom_batch!(Borda, "Borda", RustBorda, BordaModel, PairwiseDataset, {
+    /// Construct with default parameters (this algorithm has none).
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: RustBorda::default(),
+        }
+    }
+
+    /// Positional Borda on ballots: an item at 0-based position `p` of a
+    /// ballot of `m` items earns `m - 1 - p` points.
+    fn fit_rankings(&self, py: Python<'_>, data: &RankingsDataset) -> PyResult<BordaModel> {
+        let algo = &self.inner;
+        let d = &data.inner;
+        let inner = crate::errors::MapPy::map_py(py.detach(|| algo.fit_rankings(d)))?;
+        Ok(BordaModel { inner })
+    }
+});
 
 model_class!(
     CopelandModel,
