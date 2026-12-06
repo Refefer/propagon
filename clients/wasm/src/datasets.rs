@@ -12,7 +12,7 @@ use crate::bindings::exports::propagon::core::datasets::{
     Guest, GuestAnnotatedPairsDataset, GuestContextualRewardsDataset, GuestForecastDataset,
     GuestGamesDataset, GuestGraphDataset, GuestMarketDataset, GuestMatchupsDataset,
     GuestOddsDataset, GuestPairwiseDataset, GuestRankingsDataset, GuestRewardsDataset,
-    GuestTrajectoriesDataset,
+    GuestTrajectoriesDataset, PairwiseDataset,
 };
 use crate::bindings::exports::propagon::core::types::{Error, GameOutcome};
 use crate::convert::{as_str_slice, narrow_f32};
@@ -229,6 +229,9 @@ impl GuestRankingsDataset for RankingsData {
     fn push_ranking(&self, ranking: Vec<String>) -> Result<(), Error> {
         let items = as_str_slice(&ranking);
         self.0.borrow_mut().push_ranking(items).map_wit()
+    }
+    fn to_pairwise(&self) -> PairwiseDataset {
+        PairwiseDataset::new(PairwiseData(RefCell::new(self.0.borrow().to_pairwise())))
     }
     fn n_entities(&self) -> u32 {
         self.0.borrow().n_entities() as u32

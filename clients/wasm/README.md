@@ -64,6 +64,12 @@ Algorithms are grouped by dataset shape into interface namespaces: `datasets`,
 `sortedScores`, `score`, `top`, `scoresBulk`, and `saveState`; online models add
 `update`. Errors are thrown (idiomatic `try`/`catch`).
 
+Ballots (`datasets.RankingsDataset`) reach the algorithms in three ways: the
+`rankings` functions fit them directly; `pairwise.fitBordaRankings` and
+`pairwise.fitILsrRankings` fit Borda and I-LSR on them; and the other pairwise
+algorithms (Kemeny, Copeland, ...) take the pairs from the dataset's
+`toPairwise()`.
+
 Parameters are plain objects; omit a field to take the core default
 (`fitElo({ k: 24 }, d)`). Unit-enum params are kebab-case strings
 (`{ direction: "total" }`); data-carrying params are tagged variants

@@ -82,8 +82,13 @@ elo.update(model, week2_games)   # continues where it left off
 | `ContextualRewardsDataset` | `push(arm, reward, x)` | LinUCB |
 | `MatchupsDataset` | `push_match(teams, ranks)` | Weng-Lin / OpenSkill |
 | `AnnotatedPairsDataset` | `push(annotator, winner, loser, weight=1.0)` | crowd BT |
-| `RankingsDataset` | `push_ranking(items)` | Plackett-Luce, Borda, Kemeny |
+| `RankingsDataset` | `push_ranking(items)`, `to_pairwise()` | Plackett-Luce, Footrule, Mallows, MC4, Borda, I-LSR, Kemeny |
 | `TrajectoriesDataset` | `push_step(state, reward)`, `end_episode()` | value estimation |
+
+Ballots reach the algorithms in three ways: Plackett-Luce, Footrule, Mallows
+and MC4 `fit` a `RankingsDataset` directly; `Borda` and `ILsr` take one
+through `fit_rankings`; and the pairwise algorithms (Kemeny, Copeland, ...)
+take the pairs from `RankingsDataset.to_pairwise()`.
 
 `GamesDataset` and `PairwiseDataset` support `new_period()` to mark rating
 periods. Game outcomes are built with factory methods:
